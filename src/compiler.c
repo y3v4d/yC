@@ -45,6 +45,14 @@ typedef enum {
     TYPE_MAX_VALUE = INT_MAX // 32-bit integer max value
 } type_e;
 
+typedef enum {
+    SFLAG_NONE = 0,
+    SFLAG_ABSOLUTE = 1 << 0,
+    SFLAG_MEM = 1 << 1,
+    SFLAG_GLOBAL = 1 << 2,
+    SFLAG_PARAM = 1 << 3
+} symflag_e;
+
 typedef union {
     int8_t i8;
     int16_t i16;
@@ -56,12 +64,9 @@ typedef union {
 
 typedef struct {
     token_t name;
-    type_e type;
 
-    bool is_absolute;
-    bool is_mem;
-    bool is_global;
-    bool is_param;
+    type_e type;
+    symflag_e flags;
 
     int frame_index;
     int depth;
@@ -301,6 +306,11 @@ static type_e token_to_type(tokentype_e type, bool is_pointer) {
     return create_type(base_type, is_pointer, 0);
 }
 
+static bool iss_absolute(sym_t *sym) { return (sym->flags & SFLAG_ABSOLUTE); }
+static bool iss_mem(sym_t *sym) { return (sym->flags & SFLAG_MEM); }
+static bool iss_global(sym_t *sym) { return (sym->flags & SFLAG_GLOBAL); }
+static bool iss_param(sym_t *sym) { return (sym->flags & SFLAG_PARAM); }
+
 static bool is_type(type_e type, type_e check) {
     return (type & TYPE_BASE_MASK) == check;
 }
@@ -312,10 +322,10 @@ static bool is_struct(type_e type) {
 }
 
 static bool is_wasm_local(sym_t *sym) {
-    bool is_mem = sym->is_mem || sym->is_absolute;
-    bool is_param_struct = is_struct(sym->type) && sym->is_param;
+    bool is_mem = iss_mem(sym) || iss_absolute(sym);
+    bool is_param_struct = is_struct(sym->type) && iss_param(sym);
 
-    return !is_mem && !is_param_struct && !sym->is_global;
+    return !is_mem && !is_param_struct && !iss_global(sym);
 }
 
 static bool isv_sym(stackvtype_e type) { return (type & VTYPE_SYM); }
@@ -1152,15 +1162,15 @@ static void write_address_sym(sym_t *sym, int offset) {
         return;
     }
 
-    if (sym->is_absolute) {
+    if (iss_absolute(sym)) {
         write_i32_const(sym->frame_index + offset);
         return;
     }
 
-    if (sym->is_global) { // for now, only wasm global is __heap_base which
-                          // value is an address so let's just get it
+    if (iss_global(sym)) { // for now, only wasm global is __heap_base which
+                           // value is an address so let's just get it
         iwrite_global_get(sym->name);
-    } else if (sym->is_mem) {
+    } else if (iss_mem(sym)) {
         write_string("local.get $fp\n");
         offset += sym->frame_index;
         compiler.used_fp = true;
@@ -1848,7 +1858,7 @@ static void address() {
 
     if (isv_sym(last_stackv->type)) {
         sym_t *sym = last_stackv->as.sym;
-        if (!sym->is_mem && !is_pointer(sym->type)) {
+        if (!iss_mem(sym) && !is_pointer(sym->type)) {
             error(
                 "Cannot take the address of a local variable that is not on "
                 "the "
@@ -2343,20 +2353,16 @@ static void named_var(type_e type, bool is_mem) {
     sym_t *sym = &compiler.syms[compiler.sym_count++];
     sym->name = name;
     sym->type = type;
-    sym->is_mem = is_mem || is_struct(type);
-    sym->is_param = false;
-    sym->is_absolute = false;
-    sym->is_global = false;
+    sym->flags = (is_mem || is_struct(type)) ? SFLAG_MEM : SFLAG_NONE;
     sym->depth = compiler.scope_depth;
 
-    if (sym->is_mem && !is_top) {
+    if (iss_mem(sym) && !is_top) {
         sym->frame_index = compiler.sstack_count;
         compiler.sstack_count += get_type_size(type);
     }
 
     if (is_top) {
-        sym->is_absolute = true;
-        sym->is_mem = true;
+        sym->flags |= SFLAG_ABSOLUTE | SFLAG_MEM;
         sym->frame_index = 16384 + compiler.data_offset;
 
         const_t *global_const = &compiler.consts[compiler.const_count++];
@@ -2439,10 +2445,7 @@ static void function(token_t name, type_e return_type, structdef_t *structdef) {
         sym_t *sym = &compiler.syms[compiler.sym_count++];
         sym->name = name;
         sym->type = create_type(TYPE_FUN, false, compiler.fundef_count);
-        sym->is_mem = false;
-        sym->is_absolute = false;
-        sym->is_global = false;
-        sym->is_param = false;
+        sym->flags = SFLAG_NONE;
         sym->depth = compiler.scope_depth;
     }
 
@@ -2475,10 +2478,7 @@ static void function(token_t name, type_e return_type, structdef_t *structdef) {
         self_sym->name = (token_t){.start = "self", .length = 4};
         self_sym->type =
             create_type(TYPE_STRUCT, true, structdef - compiler.structdefs);
-        self_sym->is_mem = false;
-        self_sym->is_absolute = false;
-        self_sym->is_global = false;
-        self_sym->is_param = true;
+        self_sym->flags = SFLAG_PARAM;
         self_sym->depth = compiler.scope_depth;
     }
 
@@ -2506,10 +2506,9 @@ static void function(token_t name, type_e return_type, structdef_t *structdef) {
             sym_t *sym = &compiler.syms[compiler.sym_count++];
             sym->name = param_name;
             sym->type = param_type;
-            sym->is_mem = is_mem;
-            sym->is_absolute = false;
-            sym->is_global = false;
-            sym->is_param = true;
+            sym->flags = SFLAG_PARAM;
+            if (is_mem)
+                sym->flags |= SFLAG_MEM;
             sym->depth = compiler.scope_depth;
 
             if (is_mem) {
@@ -2581,7 +2580,7 @@ static void function(token_t name, type_e return_type, structdef_t *structdef) {
     for (int i = frame_ptr; i < compiler.sym_count; i++) {
         sym_t *sym = &compiler.syms[i];
 
-        if (!sym->is_mem && !sym->is_param) {
+        if (!iss_mem(sym) && !iss_param(sym)) {
             write_string("(local $");
             write_int(i - frame_ptr);
             write_string(" ");
@@ -2600,15 +2599,11 @@ static void function(token_t name, type_e return_type, structdef_t *structdef) {
 
     for (int i = compiler.sym_count - 1; i >= frame_ptr; --i) {
         sym_t *sym = &compiler.syms[i];
-        if (sym->is_mem && sym->is_param) {
+        if (iss_mem(sym) && iss_param(sym)) {
             write_string("local.get $fp\n");
-            write_i32_const(sym->frame_index);
-            write_string("i32.add\n");
-            write_string("local.get $");
-            write_int(i - frame_ptr);
-            write_string("\n");
-            write_type(sym->type);
-            write_string(".store\n");
+            write_i32_add(sym->frame_index);
+            iwrite_local_get(i - frame_ptr);
+            iwrite_store(sym->type);
         }
     }
 
@@ -2746,10 +2741,7 @@ static void add_import_fn(const char *module, int module_len, const char *name,
     sym->name.start = name;
     sym->name.length = name_len;
     sym->type = create_type(TYPE_FUN, false, compiler.fundef_count);
-    sym->is_mem = false;
-    sym->is_absolute = false;
-    sym->is_global = false;
-    sym->is_param = false;
+    sym->flags = SFLAG_NONE;
     sym->depth = 0;
 
     fundef_t *fundef = &compiler.fundefs[compiler.fundef_count++];
@@ -2882,10 +2874,7 @@ static void module() {
     heap_base_sym->name.start = "__heap_base";
     heap_base_sym->name.length = 11;
     heap_base_sym->type = TYPE_CHAR | TYPE_POINTER_FLAG;
-    heap_base_sym->is_mem = false;
-    heap_base_sym->is_absolute = false;
-    heap_base_sym->is_param = false;
-    heap_base_sym->is_global = true;
+    heap_base_sym->flags = SFLAG_GLOBAL;
     heap_base_sym->depth = 0;
 
     while (parser.current.type != TOKEN_EOF) {
