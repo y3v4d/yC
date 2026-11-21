@@ -64,25 +64,27 @@ typedef union {
 
 typedef struct {
     token_t name;
-
     type_e type;
-    symflag_e flags;
 
-    int frame_index;
+    symflag_e flags;
+    int payload; // address for absolute, frame index for mem (not absolute)
+
     int depth;
 } sym_t;
 
 typedef struct {
     token_t name;
     type_e type;
+
+    int offset;
 } fielddef_t;
 
 typedef struct {
     token_t name;
+    int size;
 
     fielddef_t *fields;
     int field_count;
-    int field_capacity;
 } structdef_t;
 
 typedef struct {
@@ -336,8 +338,6 @@ static bool isv_field(stackvtype_e type) { return (type & VTYPE_FIELD); }
 
 static int get_type_data(type_e type) { return (type & TYPE_DATA_MASK) >> 8; }
 
-static int calculate_struct_size(structdef_t *structdef);
-
 static int get_type_size(type_e type) {
     if (is_pointer(type)) {
         return 4;
@@ -365,22 +365,13 @@ static int get_type_size(type_e type) {
     case TYPE_STRUCT: {
         int structdef_index = get_type_data(type);
         structdef_t *structdef = &compiler.structdefs[structdef_index];
-        return calculate_struct_size(structdef);
+
+        return structdef->size;
     }
     default:
         error("Unknown type.");
         return -1;
     }
-}
-
-static int calculate_struct_size(structdef_t *structdef) {
-    int size = 0;
-    for (int i = 0; i < structdef->field_count; i++) {
-        type_e field_type = structdef->fields[i].type;
-        size += get_type_size(field_type);
-    }
-
-    return size;
 }
 
 static type_e match_type() {
@@ -933,8 +924,9 @@ static void iwrite_store(type_e type) {
     }
 
     if (is_struct(type)) {
-        write_i32_const(
-            calculate_struct_size(&compiler.structdefs[get_type_data(type)]));
+        structdef_t *structdef = &compiler.structdefs[get_type_data(type)];
+
+        write_i32_const(structdef->size);
         write_string("memory.copy\n");
     } else {
         write_type(type);
@@ -1163,7 +1155,7 @@ static void write_address_sym(sym_t *sym, int offset) {
     }
 
     if (iss_absolute(sym)) {
-        write_i32_const(sym->frame_index + offset);
+        write_i32_const(sym->payload + offset);
         return;
     }
 
@@ -1172,7 +1164,7 @@ static void write_address_sym(sym_t *sym, int offset) {
         iwrite_global_get(sym->name);
     } else if (iss_mem(sym)) {
         write_string("local.get $fp\n");
-        offset += sym->frame_index;
+        offset += sym->payload;
         compiler.used_fp = true;
     } else if (is_struct(sym->type)) { // param struct has address in wasm local
         iwrite_local_get(sym - compiler.frame_ptr);
@@ -1680,16 +1672,7 @@ static void dot() {
     last_stackv->ctype = field->type;
 
     if (!is_type(last_stackv->ctype, TYPE_FUN)) {
-        int field_index = field - structdef->fields;
-        int byte_offset = 0;
-        for (int j = 0; j < field_index; j++) {
-            fielddef_t *prev_field = &structdef->fields[j];
-            int size = get_type_size(prev_field->type);
-
-            byte_offset += size;
-        }
-
-        last_stackv->offset += byte_offset;
+        last_stackv->offset += field->offset;
     }
 }
 
@@ -2356,14 +2339,9 @@ static void named_var(type_e type, bool is_mem) {
     sym->flags = (is_mem || is_struct(type)) ? SFLAG_MEM : SFLAG_NONE;
     sym->depth = compiler.scope_depth;
 
-    if (iss_mem(sym) && !is_top) {
-        sym->frame_index = compiler.sstack_count;
-        compiler.sstack_count += get_type_size(type);
-    }
-
     if (is_top) {
         sym->flags |= SFLAG_ABSOLUTE | SFLAG_MEM;
-        sym->frame_index = 16384 + compiler.data_offset;
+        sym->payload = 16384 + compiler.data_offset;
 
         const_t *global_const = &compiler.consts[compiler.const_count++];
         global_const->type = type;
@@ -2402,6 +2380,9 @@ static void named_var(type_e type, bool is_mem) {
         }
 
         return;
+    } else if (iss_mem(sym)) {
+        sym->payload = compiler.sstack_count;
+        compiler.sstack_count += get_type_size(type);
     }
 
     if (match(TOKEN_EQUAL)) {
@@ -2507,12 +2488,11 @@ static void function(token_t name, type_e return_type, structdef_t *structdef) {
             sym->name = param_name;
             sym->type = param_type;
             sym->flags = SFLAG_PARAM;
-            if (is_mem)
-                sym->flags |= SFLAG_MEM;
             sym->depth = compiler.scope_depth;
 
             if (is_mem) {
-                sym->frame_index = compiler.sstack_count;
+                sym->flags |= SFLAG_MEM;
+                sym->payload = compiler.sstack_count;
                 compiler.sstack_count += get_type_size(param_type);
             }
         } else {
@@ -2601,7 +2581,7 @@ static void function(token_t name, type_e return_type, structdef_t *structdef) {
         sym_t *sym = &compiler.syms[i];
         if (iss_mem(sym) && iss_param(sym)) {
             write_string("local.get $fp\n");
-            write_i32_add(sym->frame_index);
+            write_i32_add(sym->payload);
             iwrite_local_get(i - frame_ptr);
             iwrite_store(sym->type);
         }
@@ -2671,11 +2651,14 @@ static void struct_declaration() {
     consume(TOKEN_IDENTIFIER, "Expected struct name.");
     token_t struct_name = parser.previous;
 
+    int field_capacity = 0;
+    bool had_function = false;
+
     structdef_t *structdef = &compiler.structdefs[compiler.structdef_count++];
     structdef->name = struct_name;
+    structdef->size = 0;
     structdef->fields = NULL;
     structdef->field_count = 0;
-    structdef->field_capacity = 0;
 
     consume(TOKEN_LEFT_BRACE, "Expected '{' after struct name.");
 
@@ -2684,30 +2667,36 @@ static void struct_declaration() {
         if ((field_type = match_type())) {
             consume(TOKEN_IDENTIFIER, "Expected field name.");
 
-            if (structdef->field_count >= structdef->field_capacity) {
-                structdef->field_capacity = structdef->field_capacity < 8
-                                                ? 8
-                                                : structdef->field_capacity * 2;
-                structdef->fields =
-                    realloc(structdef->fields,
-                            sizeof(fielddef_t) * structdef->field_capacity);
+            if (structdef->field_count >= field_capacity) {
+                field_capacity = field_capacity < 8 ? 8 : field_capacity * 2;
+                structdef->fields = realloc(
+                    structdef->fields, sizeof(fielddef_t) * field_capacity);
             }
 
             token_t field_name = parser.previous;
+
             fielddef_t *field = &structdef->fields[structdef->field_count++];
             field->name = field_name;
             field->type = field_type;
+            field->offset = structdef->size;
 
             if (check(TOKEN_LEFT_PAREN)) {
                 field->type =
                     create_type(TYPE_FUN, false, compiler.fundef_count);
+                had_function = true;
 
                 function(create_struct_func_name(struct_name, field_name),
                          field_type, structdef);
                 continue;
+            } else if (had_function) {
+                error("Struct variables cannot be declared after a function.");
+                return;
+            } else {
+                structdef->size += get_type_size(field_type);
             }
         } else {
             error("Expected a type for struct field.");
+            return;
         }
 
         consume(TOKEN_SEMICOLON, "Expected ';' after struct field.");
@@ -2881,7 +2870,7 @@ static void module() {
         declaration();
     }
 
-    heap_base_sym->frame_index = 16384 + compiler.data_offset;
+    heap_base_sym->payload = 16384 + compiler.data_offset;
 
     for (int i = 0; i < compiler.const_count; i++) {
         const_t *const_value = &compiler.consts[i];
@@ -2909,7 +2898,7 @@ static void module() {
 
             write_string("\\00");
         } else if (is_pointer(const_value->type)) {
-            int offset = const_value->is_sym ? const_value->as.sym->frame_index
+            int offset = const_value->is_sym ? const_value->as.sym->payload
                                              : const_value->as.c.i32;
 
             for (int j = 0; j < 4; ++j) {
@@ -2962,9 +2951,8 @@ static void module() {
         } else if (is_type(const_value->type, TYPE_STRUCT)) {
             int structdef_index = get_type_data(const_value->type);
             structdef_t *structdef = &compiler.structdefs[structdef_index];
-            int size = calculate_struct_size(structdef);
 
-            for (int j = 0; j < size; ++j) {
+            for (int j = 0; j < structdef->size; ++j) {
                 write_string("\\00");
             }
         } else {
@@ -2976,7 +2964,7 @@ static void module() {
 
     write_string("(global $__sp (mut i32) (i32.const 16384))\n");
     write_string("(global $__heap_base i32 (i32.const ");
-    write_int(heap_base_sym->frame_index);
+    write_int(heap_base_sym->payload);
     write_string("))\n");
 
     write_string("(export \"memory\" (memory $0))\n");
