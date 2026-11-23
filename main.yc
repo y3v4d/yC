@@ -4,69 +4,116 @@ import "core" {
     void puts(i8* s);
 }
 
-struct iinner_t {
+i8* bump_pointer = &__heap_base;
+i8* malloc(i32 n) {
+    i8* r = bump_pointer;
+    bump_pointer = bump_pointer + n;
+
+    return r;
+}
+
+i32 strlen(char* s) {
+    i32 length = 0;
+
+    while(s[length] != 0) {
+        length = length + 1;
+    }
+
+    return length;
+}
+
+void memcpy(i8* from, i8* to, i32 len) {
+    for(i32 i = 0; i < len; i = i + 1) {
+        to[i] = from[i];
+    }
+}
+
+struct a_t {
     i32 a;
 
     void test() {
-        puts("hello from iinner_t\n");
+        puti(self->a);
     }
 }
 
-struct inner_t {
-    iinner_t* b;
+struct b_t : a_t {
+    i32 b;
 
     void test() {
-        puts("hello world inner_t\n");
+        puti(self->a);
+        puti(self->b);
     }
 }
 
-struct point_t {
-    i32 x;
-    i32 y;
+struct string_t {
+    i8* buffer;
+    i32 count;
+    i32 capacity;
 
-    inner_t* inner;
-    inner_t inner2;
-
-    void init(i32 x, i32 y) {
-        self->x = x;
-        self->y = y;
-
-        self->inner = &__heap_base;
-        self->inner->b = &__heap_base + 64;
+    void init() {
+        self->buffer = 0;
+        self->count = 0;
+        self->capacity = 0;
     }
 
-    void test() {
-        puts("point: ");
-        puti(self->x);
-        putc(' ');
-        puti(self->y);
-        putc('\n');
+    void ensure_capacity(i32 new_capacity) {
+        if(new_capacity <= self->capacity) {
+            return;
+        }
 
-        self->inner->test();
+        while(self->capacity < new_capacity) {
+            if(self->capacity < 8) {
+                self->capacity = 8;
+            } else {
+                self->capacity = self->capacity * 2;
+            }
+        }
+
+        i8* old = self->buffer;
+        self->buffer = malloc(self->capacity);
+
+        if(old && self->count > 0) {
+            memcpy(old, self->buffer, self->count);
+        }
+    }
+
+    void add(char* s) {
+        i32 len = strlen(s);
+        i32 new_count = self->count + len;
+
+        self->ensure_capacity(new_count + 1);
+
+        memcpy(s, self->buffer + self->count, len);
+        self->buffer[new_count] = 0;
+
+        self->count = new_count;
+    }
+
+    void init_from(char* s) {
+        self->init();
+        self->add(s);
     }
 }
 
-/*struct test_t {
-    i32 a;
-    i64 b;
-}*/
+void printf(string_t* s) {
+    for(i32 i = 0; i < s->count; i = i + 1) {
+        putc(s->buffer[i]);
+    }
+}
 
 void main() {
-    point_t p;
-    p.init(5, 10);
+    b_t x;
+    x.a = 5;
+    x.b = 10;
 
-    point_t* t = &p;
+    x.test();
 
-    //test_t* t = (test_t*)1024;
+    a_t y = x;
+    y.test();
 
-    //i64 a = ((test_t*)1024)->a;
-    //i32 b = t->b;
-    //i32 a;
-    //a = 5;
+    string_t text;
+    text.init_from("Hi!");
+    text.add(" What's up?\n");
 
-    p.test();
-    p.y = 20;
-    t->test();
-
-    p.inner->b->test();
+    printf(&text);
 }

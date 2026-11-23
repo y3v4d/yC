@@ -1,13 +1,15 @@
 #ifndef yc_lexer_c
 #define yc_lexer_c
 
+#include <stdbool.h>
+
 typedef enum {
     TOKEN_NONE,
     TOKEN_LEFT_PAREN, TOKEN_RIGHT_PAREN,
     TOKEN_LEFT_BRACE, TOKEN_RIGHT_BRACE,
     TOKEN_PLUS, TOKEN_MINUS, TOKEN_STAR, TOKEN_SLASH,
     TOKEN_AMPERSAND, TOKEN_BAR, TOKEN_DOT, TOKEN_BANG, TOKEN_CARET,
-    TOKEN_EQUAL, TOKEN_SEMICOLON, TOKEN_COMMA,
+    TOKEN_EQUAL, TOKEN_COLON, TOKEN_SEMICOLON, TOKEN_COMMA,
     TOKEN_EQUAL_EQUAL, TOKEN_BANG_EQUAL, TOKEN_GREATER, TOKEN_GREATER_EQUAL, TOKEN_LESS, TOKEN_LESS_EQUAL,
     TOKEN_AND, TOKEN_OR,
     TOKEN_NUMBER, TOKEN_TRUE, TOKEN_FALSE,
@@ -39,5 +41,7 @@ typedef struct {
 
 void lexer_init(const char *source);
 token_t lexer_token();
+
+bool compare_tokens(token_t self, token_t other);
 
 #endif

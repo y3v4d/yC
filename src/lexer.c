@@ -216,6 +216,11 @@ static token_t token_identifier() {
     return token_create(identifier_type());
 }
 
+bool compare_tokens(token_t self, token_t other) {
+    return self.length == other.length &&
+           strncmp(self.start, other.start, other.length) == 0;
+}
+
 token_t lexer_token() {
     skip_whitespace();
     lexer.start = lexer.current;
@@ -347,6 +352,8 @@ token_t lexer_token() {
         }
     case '^':
         return token_create(TOKEN_CARET);
+    case ':':
+        return token_create(TOKEN_COLON);
     default:
         return token_create(TOKEN_ERROR);
     }

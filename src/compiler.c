@@ -79,12 +79,14 @@ typedef struct {
     int offset;
 } fielddef_t;
 
-typedef struct {
+typedef struct structdef_s {
     token_t name;
     int size;
 
     fielddef_t *fields;
     int field_count;
+
+    struct structdef_s *base;
 } structdef_t;
 
 typedef struct {
@@ -398,9 +400,7 @@ static type_e match_type() {
     structdef_t *structdef = NULL;
     if (!matched_primitive) {
         for (int i = 0; i < compiler.structdef_count; i++) {
-            if (compiler.structdefs[i].name.length == current.length &&
-                strncmp(compiler.structdefs[i].name.start, current.start,
-                        current.length) == 0) {
+            if (compare_tokens(compiler.structdefs[i].name, current)) {
                 structdef = &compiler.structdefs[i];
                 break;
             }
@@ -1121,6 +1121,20 @@ static bool write_convert(type_e from, type_e to) {
             error("Unsupported type conversion.");
             return false;
         }
+    } else if (is_type(to, TYPE_STRUCT) && is_type(from, TYPE_STRUCT)) {
+        structdef_t *to_def = &compiler.structdefs[get_type_data(to)];
+        structdef_t *from_def = &compiler.structdefs[get_type_data(from)];
+
+        while (from_def != NULL) {
+            if (from_def == to_def) {
+                return true;
+            }
+
+            from_def = from_def->base;
+        }
+
+        error("Cannot convert between unrelated struct types.");
+        return false;
     } else {
         error("Unsupported type conversion.");
         return false;
@@ -1654,13 +1668,15 @@ static void dot() {
         &compiler.structdefs[get_type_data(last_stackv->ctype)];
     fielddef_t *field = NULL;
 
-    for (int i = 0; i < structdef->field_count; i++) {
-        if (structdef->fields[i].name.length == field_name.length &&
-            strncmp(structdef->fields[i].name.start, field_name.start,
-                    field_name.length) == 0) {
-            field = &structdef->fields[i];
-            break;
+    while (structdef != NULL && field == NULL) {
+        for (int i = 0; i < structdef->field_count; i++) {
+            if (compare_tokens(structdef->fields[i].name, field_name)) {
+                field = &structdef->fields[i];
+                break;
+            }
         }
+
+        structdef = structdef->base;
     }
 
     if (field == NULL) {
@@ -1798,9 +1814,7 @@ static void identifier() {
             continue; // Skip locals that are out of scope
         }
 
-        if (compiler.syms[i].name.length == parser.previous.length &&
-            strncmp(compiler.syms[i].name.start, parser.previous.start,
-                    parser.previous.length) == 0) {
+        if (compare_tokens(compiler.syms[i].name, parser.previous)) {
             found = &compiler.syms[i];
             break;
         }
@@ -2659,6 +2673,28 @@ static void struct_declaration() {
     structdef->size = 0;
     structdef->fields = NULL;
     structdef->field_count = 0;
+    structdef->base = NULL;
+
+    if (match(TOKEN_COLON)) {
+        consume(TOKEN_IDENTIFIER, "Expected base struct name after ':'.");
+        token_t base_name = parser.previous;
+
+        structdef_t *base_struct = NULL;
+        for (int i = 0; i < compiler.structdef_count; i++) {
+            if (compare_tokens(compiler.structdefs[i].name, base_name)) {
+                base_struct = &compiler.structdefs[i];
+                break;
+            }
+        }
+
+        if (base_struct == NULL) {
+            error("Base struct not found.");
+            return;
+        }
+
+        structdef->base = base_struct;
+        structdef->size = base_struct->size;
+    }
 
     consume(TOKEN_LEFT_BRACE, "Expected '{' after struct name.");
 
@@ -2721,6 +2757,8 @@ static void return_statement() {
 
     stackv_t *last_stackv = &compiler.stack[--compiler.stack_count];
     load_vstack(last_stackv);
+
+    iwrite_return();
 }
 
 static void add_import_fn(const char *module, int module_len, const char *name,

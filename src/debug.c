@@ -171,6 +171,9 @@ static void print_token_type(tokentype_e type) {
     case TOKEN_IMPORT:
         printf("TOKEN_IMPORT");
         break;
+    case TOKEN_COLON:
+        printf("TOKEN_COLON");
+        break;
     default:
         printf("UNKNOWN_TOKEN");
         break;
