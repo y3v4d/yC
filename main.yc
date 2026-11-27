@@ -1,119 +1,33 @@
 import "core" {
-    void putc(i8 c);
-    void puti(i32 i);
-    void puts(i8* s);
+    fun<(i8)> putc;
+    fun<(i32)> puti;
+    fun<(i8*)> puts;
 }
 
-i8* bump_pointer = &__heap_base;
-i8* malloc(i32 n) {
-    i8* r = bump_pointer;
-    bump_pointer = bump_pointer + n;
-
-    return r;
+fun<(i8 c)> do_something {
+    puti(c);
 }
 
-i32 strlen(char* s) {
-    i32 length = 0;
-
-    while(s[length] != 0) {
-        length = length + 1;
-    }
-
-    return length;
+fun<bool, (i8 c)> check_key_a {
+    return c == 'a';
 }
 
-void memcpy(i8* from, i8* to, i32 len) {
-    for(i32 i = 0; i < len; i = i + 1) {
-        to[i] = from[i];
-    }
-}
-
-struct a_t {
+struct test_t {
     i32 a;
-
-    void test() {
-        puti(self->a);
-    }
-}
-
-struct b_t : a_t {
     i32 b;
 
-    void test() {
-        puti(self->a);
+    fun test {
+        puts("hi!!");
         puti(self->b);
     }
 }
 
-struct string_t {
-    i8* buffer;
-    i32 count;
-    i32 capacity;
+fun main {
+    puti(check_key_a('a'));
+    puts("bitch yo\n");
 
-    void init() {
-        self->buffer = 0;
-        self->count = 0;
-        self->capacity = 0;
-    }
-
-    void ensure_capacity(i32 new_capacity) {
-        if(new_capacity <= self->capacity) {
-            return;
-        }
-
-        while(self->capacity < new_capacity) {
-            if(self->capacity < 8) {
-                self->capacity = 8;
-            } else {
-                self->capacity = self->capacity * 2;
-            }
-        }
-
-        i8* old = self->buffer;
-        self->buffer = malloc(self->capacity);
-
-        if(old && self->count > 0) {
-            memcpy(old, self->buffer, self->count);
-        }
-    }
-
-    void add(char* s) {
-        i32 len = strlen(s);
-        i32 new_count = self->count + len;
-
-        self->ensure_capacity(new_count + 1);
-
-        memcpy(s, self->buffer + self->count, len);
-        self->buffer[new_count] = 0;
-
-        self->count = new_count;
-    }
-
-    void init_from(char* s) {
-        self->init();
-        self->add(s);
-    }
-}
-
-void printf(string_t* s) {
-    for(i32 i = 0; i < s->count; i = i + 1) {
-        putc(s->buffer[i]);
-    }
-}
-
-void main() {
-    b_t x;
-    x.a = 5;
-    x.b = 10;
-
-    x.test();
-
-    a_t y = x;
-    y.test();
-
-    string_t text;
-    text.init_from("Hi!");
-    text.add(" What's up?\n");
-
-    printf(&text);
+    mem i32 x = 100;
+    mem test_t* a = (test_t*)&__heap_base;
+    a->b = 50;
+    a->test();
 }

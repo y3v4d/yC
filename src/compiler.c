@@ -21,7 +21,7 @@ typedef struct {
 // [6] - pointer flag
 // [7] - absolute flag - frame_index is absolute instead of relative to current
 // frame pointer
-// [8-31] - data (TYPE_STRUCT - index, other - unspecified)
+// [8-31] - data (TYPE_STRUCT, TYPE_FUN - index, other - unspecified)
 
 typedef enum {
     TYPE_UNKNOWN = 0,
@@ -90,12 +90,16 @@ typedef struct structdef_s {
 } structdef_t;
 
 typedef struct {
-    token_t name;
-
-    fielddef_t *params;
+    type_e *params;
     int param_count;
 
     type_e return_type;
+} funtype_t;
+
+typedef struct {
+    token_t name;
+    funtype_t *type;
+
     bool is_imported;
 } fundef_t;
 
@@ -151,6 +155,9 @@ typedef struct {
     fundef_t fundefs[256];
     int fundef_count;
 
+    funtype_t funtypes[256];
+    int funtype_count;
+
     const_t consts[256];
     int const_count;
 
@@ -190,6 +197,10 @@ typedef struct {
 
 parser_t parser;
 compiler_t compiler;
+type_e temp_type[256];
+bool temp_bool[256];
+token_t temp_token[256];
+bool last_funtype_named = false;
 
 static parserule_t *get_rule(tokentype_e type);
 static void declaration();
@@ -212,6 +223,7 @@ static void compiler_init() {
     compiler.sstack_count = 0;
 
     compiler.structdef_count = 0;
+    compiler.funtype_count = 0;
     compiler.fundef_count = 0;
 }
 
@@ -308,6 +320,44 @@ static type_e token_to_type(tokentype_e type, bool is_pointer) {
     }
 
     return create_type(base_type, is_pointer, 0);
+}
+
+static int create_or_get_funtype(type_e return_type, type_e *params,
+                                 int params_count) {
+    for (int i = 0; i < compiler.funtype_count; i++) {
+        funtype_t *funtype = &compiler.funtypes[i];
+
+        if (funtype->return_type != return_type ||
+            funtype->param_count != params_count) {
+            continue;
+        }
+
+        bool match = true;
+        for (int j = 0; j < params_count; j++) {
+            if (funtype->params[j] != params[j]) {
+                match = false;
+                break;
+            }
+        }
+
+        if (match) {
+            return i;
+        }
+    }
+
+    if (compiler.funtype_count >= 256) {
+        error("Exceeded maximum number of function types.");
+        return -1;
+    }
+
+    funtype_t *new_funtype = &compiler.funtypes[compiler.funtype_count++];
+    new_funtype->return_type = return_type;
+    new_funtype->param_count = params_count;
+
+    new_funtype->params = malloc(sizeof(type_e) * params_count);
+    memcpy(new_funtype->params, params, sizeof(type_e) * params_count);
+
+    return compiler.funtype_count - 1;
 }
 
 static bool iss_absolute(sym_t *sym) { return (sym->flags & SFLAG_ABSOLUTE); }
@@ -417,6 +467,71 @@ static type_e match_type() {
     return matched_primitive ? token_to_type(current.type, is_pointer_type)
                              : create_type(TYPE_STRUCT, is_pointer_type,
                                            structdef - compiler.structdefs);
+}
+
+static funtype_t *parse_funtype(structdef_t *base) {
+    type_e return_type = TYPE_VOID;
+    int param_count = 0;
+    int name_count = 0;
+
+    if (base != NULL) {
+        temp_bool[param_count] = false;
+        temp_type[param_count++] =
+            create_type(TYPE_STRUCT, true, base - compiler.structdefs);
+        temp_token[name_count++] = (token_t){
+            .type = TOKEN_IDENTIFIER,
+            .start = "self",
+            .length = 4,
+            .line = 0,
+        };
+    }
+
+    if (match(TOKEN_LESS)) {
+        if (!check(TOKEN_LEFT_PAREN)) {
+            return_type = match_type();
+            if (return_type == TYPE_UNKNOWN) {
+                error("Expected a return type for function declaration.");
+                return NULL;
+            }
+
+            match(TOKEN_COMMA);
+        }
+
+        if (match(TOKEN_LEFT_PAREN)) {
+            while (!check(TOKEN_RIGHT_PAREN) && !check(TOKEN_EOF)) {
+                if (match(TOKEN_MEM)) {
+                    temp_bool[param_count] = true;
+                }
+
+                type_e param_type = match_type();
+                if (param_type == TYPE_UNKNOWN) {
+                    error(
+                        "Expected a parameter type for function declaration.");
+                    return NULL;
+                }
+
+                temp_type[param_count++] = param_type;
+
+                if (match(TOKEN_IDENTIFIER)) {
+                    temp_token[name_count++] = parser.previous;
+                }
+
+                if (!match(TOKEN_COMMA)) {
+                    break;
+                }
+            }
+
+            consume(TOKEN_RIGHT_PAREN,
+                    "Expected ')' after function parameters.");
+        }
+
+        consume(TOKEN_GREATER, "Expected '>' after function declaration.");
+    }
+
+    last_funtype_named = param_count == name_count;
+
+    int index = create_or_get_funtype(return_type, temp_type, param_count);
+    return &compiler.funtypes[index];
 }
 
 static void print_const(type_e type, const_u c) {
@@ -1710,7 +1825,7 @@ static void arrow() {
 }
 
 static void call() {
-    stackv_t *last_stackv = &compiler.stack[compiler.stack_count - 1];
+    stackv_t *last_stackv = &compiler.stack[--compiler.stack_count];
     if (!is_type(last_stackv->ctype, TYPE_FUN)) {
         error("Cannot call a non-function variable.");
         return;
@@ -1727,6 +1842,7 @@ static void call() {
     }
 
     fundef_t *fundef = &compiler.fundefs[get_type_data(last_stackv->ctype)];
+    funtype_t *funtype = fundef->type;
 
     int current_param = 0;
     int additional_stack = 0;
@@ -1737,17 +1853,16 @@ static void call() {
     }
 
     while (!check(TOKEN_RIGHT_PAREN) && parser.current.type != TOKEN_EOF) {
-        if (current_param >= fundef->param_count) {
+        if (current_param >= funtype->param_count) {
             error("Too many arguments in function call.");
             return;
         }
 
-        fielddef_t *fielddef = &fundef->params[current_param];
-        int size = get_type_size(fielddef->type);
+        type_e param_type = funtype->params[current_param];
+        int size = get_type_size(param_type);
         int offset = 0;
 
-        if (is_type(fielddef->type, TYPE_STRUCT) &&
-            !is_pointer(fielddef->type)) { // prepare for copy
+        if (is_struct(param_type)) { // prepare for copy
             offset = compiler.sstack_count + additional_stack;
 
             write_string("local.get $fp\n");
@@ -1763,19 +1878,18 @@ static void call() {
             consume(TOKEN_COMMA, "Expected ',' between arguments.");
         }
 
-        stackv_t *last_stackv = &compiler.stack[compiler.stack_count - 1];
+        stackv_t *last_stackv = &compiler.stack[--compiler.stack_count];
         load_vstack(last_stackv);
 
-        if (last_stackv->ctype != fielddef->type) {
-            if (!write_convert(last_stackv->ctype, fielddef->type)) {
+        if (last_stackv->ctype != param_type) {
+            if (!write_convert(last_stackv->ctype, param_type)) {
                 return;
             }
 
-            last_stackv->ctype = fielddef->type;
+            last_stackv->ctype = param_type;
         }
 
-        if (is_type(last_stackv->ctype, TYPE_STRUCT) &&
-            !is_pointer(last_stackv->ctype)) {
+        if (is_struct(param_type)) {
             write_i32_const(size);
             write_string("memory.copy\n");
 
@@ -1791,7 +1905,7 @@ static void call() {
         current_param++;
     }
 
-    if (current_param < fundef->param_count) {
+    if (current_param < funtype->param_count) {
         error("Too few arguments in function call.");
         return;
     }
@@ -1802,6 +1916,11 @@ static void call() {
             compiler.sstack_atleast = new_atleast;
         }
     }
+
+    stackv_t *result = &compiler.stack[compiler.stack_count++];
+    result->type = VTYPE_STACK;
+    result->ctype = funtype->return_type;
+    result->offset = 0;
 
     iwrite_call(fundef->name);
     consume(TOKEN_RIGHT_PAREN, "Expected ')' after function call.");
@@ -2428,13 +2547,21 @@ static token_t create_struct_func_name(token_t struct_name, token_t func_name) {
     return (token_t){.start = combined, .length = total_length};
 }
 
-static void function(token_t name, type_e return_type, structdef_t *structdef) {
+static void function(token_t name, funtype_t *type, structdef_t *structdef) {
     if (compiler.scope_depth > 0) {
         error("Functions cannot be declared inside other functions or blocks.");
         return;
     }
 
-    consume(TOKEN_LEFT_PAREN, "Expected '(' after function name.");
+    if (type == NULL) {
+        error("Function type is NULL.");
+        return;
+    }
+
+    if (!last_funtype_named) {
+        error("Function declaration must have named parameters.");
+        return;
+    }
 
     if (structdef == NULL) {
         sym_t *sym = &compiler.syms[compiler.sym_count++];
@@ -2461,85 +2588,43 @@ static void function(token_t name, type_e return_type, structdef_t *structdef) {
 
     fundef_t *fundef = &compiler.fundefs[compiler.fundef_count++];
     fundef->name = name;
-    fundef->return_type = return_type;
-    fundef->param_count = 0;
+    fundef->type = type;
     fundef->is_imported = false;
 
-    if (structdef != NULL) {
-        write_string(
-            "(param $0 i32)"); // Add 'self' parameter for struct methods
+    for (int i = 0; i < type->param_count; ++i) {
+        type_e param_type = type->params[i];
+        token_t param_name = temp_token[i];
+        bool is_mem = temp_bool[i];
 
-        sym_t *self_sym = &compiler.syms[compiler.sym_count++];
-        self_sym->name = (token_t){.start = "self", .length = 4};
-        self_sym->type =
-            create_type(TYPE_STRUCT, true, structdef - compiler.structdefs);
-        self_sym->flags = SFLAG_PARAM;
-        self_sym->depth = compiler.scope_depth;
-    }
+        write_string("(param $");
+        write_int(compiler.sym_count - frame_ptr);
+        write_string(" ");
+        write_type(param_type);
+        write_string(")");
 
-    // Parse parameters
-    while (!check(TOKEN_RIGHT_PAREN) && !check(TOKEN_EOF)) {
-        type_e param_type;
-        bool is_mem = false;
+        sym_t *sym = &compiler.syms[compiler.sym_count++];
+        sym->name = param_name;
+        sym->type = param_type;
+        sym->flags = SFLAG_PARAM;
+        sym->depth = compiler.scope_depth;
 
-        if (match(TOKEN_MEM)) {
-            is_mem = true;
+        if (is_mem) {
+            sym->flags |= SFLAG_MEM;
+            sym->payload = compiler.sstack_count;
+            compiler.sstack_count += get_type_size(param_type);
         }
-
-        if ((param_type = match_type())) {
-            consume(TOKEN_IDENTIFIER, "Expected parameter name.");
-            token_t param_name = parser.previous;
-
-            if (!compiler.no_op) {
-                write_string("(param $");
-                write_int(compiler.sym_count - frame_ptr);
-                write_string(" ");
-                write_type(param_type);
-                write_string(")");
-            }
-
-            sym_t *sym = &compiler.syms[compiler.sym_count++];
-            sym->name = param_name;
-            sym->type = param_type;
-            sym->flags = SFLAG_PARAM;
-            sym->depth = compiler.scope_depth;
-
-            if (is_mem) {
-                sym->flags |= SFLAG_MEM;
-                sym->payload = compiler.sstack_count;
-                compiler.sstack_count += get_type_size(param_type);
-            }
-        } else {
-            error("Expected a type for parameter.");
-        }
-
-        if (!check(TOKEN_RIGHT_PAREN)) {
-            consume(TOKEN_COMMA, "Expected ',' between parameters.");
-        }
-    }
-
-    fundef->param_count = compiler.sym_count - frame_ptr;
-    fundef->params =
-        (fielddef_t *)malloc(sizeof(fielddef_t) * fundef->param_count);
-
-    for (int i = 0; i < fundef->param_count; i++) {
-        sym_t *param_sym = &compiler.syms[frame_ptr + i];
-
-        fundef->params[i].name = param_sym->name;
-        fundef->params[i].type = param_sym->type;
     }
 
     if (!compiler.no_op) {
-        if (return_type != TYPE_VOID) {
+        if (type->return_type != TYPE_VOID) {
             write_string(" (result ");
-            write_type(return_type);
+            write_type(type->return_type);
             write_string(")");
         }
 
         write_string("\n");
     }
 
-    consume(TOKEN_RIGHT_PAREN, "Expected ')' after function parameters.");
     consume(TOKEN_LEFT_BRACE, "Expected '{' before function body.");
 
     char *checkpoint = compiler.current;
@@ -2628,16 +2713,35 @@ static void typed_declaration(type_e decl_type, bool is_mem) {
 
     consume(TOKEN_IDENTIFIER, "Expected variable name.");
 
-    if (check(TOKEN_LEFT_PAREN)) {
-        if (is_mem) {
-            error("Memory declarations cannot be functions.");
+    named_var(decl_type, is_mem);
+    consume(TOKEN_SEMICOLON, "Expected ';' after declaration.");
+}
+
+static void fun_declaration() {
+    if (!compiler.wrote_default_memory) {
+        write_default_memory();
+        compiler.wrote_default_memory = true;
+    }
+
+    funtype_t *funtype = parse_funtype(NULL);
+    if (funtype == NULL) {
+        error("Failed to parse function type.");
+        return;
+    }
+
+    consume(TOKEN_IDENTIFIER, "Expected function name.");
+    token_t func_name = parser.previous;
+
+    if (check(TOKEN_LEFT_BRACE)) {
+        if (!last_funtype_named) {
+            error("All function declaration parameters must have names.");
             return;
         }
 
-        function(parser.previous, decl_type, NULL);
+        function(func_name, funtype, NULL);
     } else {
-        named_var(decl_type, is_mem);
-        consume(TOKEN_SEMICOLON, "Expected ';' after declaration.");
+        error("Function variables not supported yet.");
+        return;
     }
 }
 
@@ -2699,15 +2803,20 @@ static void struct_declaration() {
     consume(TOKEN_LEFT_BRACE, "Expected '{' after struct name.");
 
     while (!check(TOKEN_RIGHT_BRACE) && !check(TOKEN_EOF)) {
+        if (structdef->field_count >= field_capacity) {
+            field_capacity = field_capacity < 8 ? 8 : field_capacity * 2;
+            structdef->fields =
+                realloc(structdef->fields, sizeof(fielddef_t) * field_capacity);
+        }
+
         type_e field_type;
         if ((field_type = match_type())) {
-            consume(TOKEN_IDENTIFIER, "Expected field name.");
-
-            if (structdef->field_count >= field_capacity) {
-                field_capacity = field_capacity < 8 ? 8 : field_capacity * 2;
-                structdef->fields = realloc(
-                    structdef->fields, sizeof(fielddef_t) * field_capacity);
+            if (had_function) {
+                error("Struct variables cannot be declared after a function.");
+                return;
             }
+
+            consume(TOKEN_IDENTIFIER, "Expected field name.");
 
             token_t field_name = parser.previous;
 
@@ -2716,26 +2825,32 @@ static void struct_declaration() {
             field->type = field_type;
             field->offset = structdef->size;
 
-            if (check(TOKEN_LEFT_PAREN)) {
-                field->type =
-                    create_type(TYPE_FUN, false, compiler.fundef_count);
-                had_function = true;
+            structdef->size += get_type_size(field_type);
 
-                function(create_struct_func_name(struct_name, field_name),
-                         field_type, structdef);
-                continue;
-            } else if (had_function) {
-                error("Struct variables cannot be declared after a function.");
+            consume(TOKEN_SEMICOLON, "Expected ';' after struct field.");
+        } else if (match(TOKEN_FUN)) {
+            had_function = true;
+
+            funtype_t *funtype = parse_funtype(structdef);
+            if (funtype == NULL) {
+                error("Failed to parse function type.");
                 return;
-            } else {
-                structdef->size += get_type_size(field_type);
             }
+
+            consume(TOKEN_IDENTIFIER, "Expected function name.");
+            token_t field_name = parser.previous;
+
+            fielddef_t *field = &structdef->fields[structdef->field_count++];
+            field->name = field_name;
+            field->type = create_type(TYPE_FUN, false, compiler.fundef_count);
+            field->offset = 0;
+
+            function(create_struct_func_name(struct_name, field_name), funtype,
+                     structdef);
         } else {
             error("Expected a type for struct field.");
             return;
         }
-
-        consume(TOKEN_SEMICOLON, "Expected ';' after struct field.");
     }
 
     consume(TOKEN_RIGHT_BRACE, "Expected '}' after struct fields.");
@@ -2762,8 +2877,7 @@ static void return_statement() {
 }
 
 static void add_import_fn(const char *module, int module_len, const char *name,
-                          int name_len, type_e return_type, int param_count,
-                          type_e *param_types) {
+                          int name_len, funtype_t *funtype) {
     sym_t *sym = &compiler.syms[compiler.sym_count++];
     sym->name.start = name;
     sym->name.length = name_len;
@@ -2774,16 +2888,8 @@ static void add_import_fn(const char *module, int module_len, const char *name,
     fundef_t *fundef = &compiler.fundefs[compiler.fundef_count++];
     fundef->name.start = name;
     fundef->name.length = name_len;
-    fundef->return_type = return_type;
+    fundef->type = funtype;
     fundef->is_imported = true;
-    fundef->param_count = param_count;
-    fundef->params = (fielddef_t *)malloc(sizeof(fielddef_t) * param_count);
-
-    for (int i = 0; i < param_count; i++) {
-        fundef->params[i].name.start = NULL; // No parameter names for imports
-        fundef->params[i].name.length = 0;
-        fundef->params[i].type = param_types[i];
-    }
 
     write_string("(import \"");
     write_string_length(module, module_len);
@@ -2793,19 +2899,19 @@ static void add_import_fn(const char *module, int module_len, const char *name,
     write_string_length(name, name_len);
     write_string(" ");
 
-    if (param_count > 0) {
+    if (funtype->param_count > 0) {
         write_string("(param");
-        for (int i = 0; i < param_count; i++) {
+        for (int i = 0; i < funtype->param_count; i++) {
             write_string(" ");
-            write_type(param_types[i]);
+            write_type(funtype->params[i]);
         }
 
         write_string(")");
     }
 
-    if (return_type != TYPE_VOID) {
+    if (funtype->return_type != TYPE_VOID) {
         write_string(" (result ");
-        write_type(return_type);
+        write_type(funtype->return_type);
         write_string(")");
     }
 
@@ -2824,45 +2930,36 @@ static void import_statement() {
     consume(TOKEN_LEFT_BRACE, "Expected '{' after module name.");
 
     while (!check(TOKEN_RIGHT_BRACE) && !check(TOKEN_EOF)) {
-        type_e return_type = match_type();
-        if (!return_type) {
+        if (!match(TOKEN_FUN)) {
             error("Expected function declaration inside module import.");
+            return;
+        }
+
+        funtype_t *funtype = parse_funtype(NULL);
+        if (funtype == NULL) {
+            error("Failed to parse function type.");
             return;
         }
 
         consume(TOKEN_IDENTIFIER, "Expected function name after type.");
         token_t function_name = parser.previous;
 
-        consume(TOKEN_LEFT_PAREN, "Expected '(' after function name.");
-
-        type_e params[32];
-        int param_count = 0;
-        while (!check(TOKEN_RIGHT_PAREN) && !check(TOKEN_EOF)) {
-            type_e param_type = match_type();
-            if (!param_type) {
-                error("Expected type parameter.");
-                return;
-            }
-
-            params[param_count++] = param_type;
-            consume(TOKEN_IDENTIFIER,
-                    "Expected an identifier after parameter type.");
-
-            if (!check(TOKEN_RIGHT_PAREN)) {
-                consume(TOKEN_COMMA,
-                        "Expected ',' or ')' after parameter identifier.");
-            }
-        }
-
-        consume(TOKEN_RIGHT_PAREN, "Expected ')' after function parameters.");
         consume(TOKEN_SEMICOLON, "Expected ';' after function declaration.");
 
         add_import_fn(module_name.start + 1, module_name.length - 2,
-                      function_name.start, function_name.length, return_type,
-                      param_count, params);
+                      function_name.start, function_name.length, funtype);
     }
 
     consume(TOKEN_RIGHT_BRACE, "Expected '}' after module import.");
+}
+
+static void expression_statement() {
+    expression(PREC_ASSIGNMENT);
+    consume(TOKEN_SEMICOLON, "Expected ';' after declaration.");
+
+    if (compiler.stack_count > 0) {
+        compiler.stack_count--; // Pop the last stack value
+    }
 }
 
 static void declaration() {
@@ -2872,6 +2969,8 @@ static void declaration() {
         struct_declaration();
     } else if (match(TOKEN_MEM)) {
         mem_declaration();
+    } else if (match(TOKEN_FUN)) {
+        fun_declaration();
     } else if ((decl_type = match_type())) {
         typed_declaration(decl_type, false);
     } else {
@@ -2888,8 +2987,7 @@ static void declaration() {
         } else if (match(TOKEN_RETURN)) {
             return_statement();
         } else {
-            expression(PREC_ASSIGNMENT);
-            consume(TOKEN_SEMICOLON, "Expected ';' after declaration.");
+            expression_statement();
         }
     }
 }

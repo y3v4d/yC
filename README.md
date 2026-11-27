@@ -69,20 +69,20 @@ Then open the `http://localhost:8080` in your browser and you should see the sna
 
 ```c
 import "core" {
-    void puti(i32 i);
+    fun<(i32)> puti;
 }
 
 struct point_t {
     i32 x;
     i64 y;
 
-    void print() {
+    fun print {
         puti(self->x);
         puti(self->y);
     }
 };
 
-void main() {
+fun main {
     bool is_valid = true;
     point_t p;
 

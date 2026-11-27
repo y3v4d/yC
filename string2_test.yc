@@ -1,0 +1,120 @@
+import "core" {
+    fun<(i8)> putc;
+    fun<(i32)> puti;
+    fun<(i8*)> puts;
+}
+
+i8* bump_pointer = &__heap_base;
+
+fun<i8*, (i32 n)> malloc {
+    i8* r = bump_pointer;
+    bump_pointer = bump_pointer + n;
+
+    return r;
+}
+
+fun<i32, (i8* s)> strlen {
+    i32 length = 0;
+
+    while(s[length] != 0) {
+        length = length + 1;
+    }
+
+    return length;
+}
+
+fun<(i8* from, i8* to, i32 len)> memcpy {
+    for(i32 i = 0; i < len; i = i + 1) {
+        to[i] = from[i];
+    }
+}
+
+struct a_t {
+    i32 a;
+
+    fun test {
+        puti(self->a);
+    }
+}
+
+struct b_t : a_t {
+    i32 b;
+
+    fun test {
+        puti(self->a);
+        puti(self->b);
+    }
+}
+
+struct string_t {
+    i8* buffer;
+    i32 count;
+    i32 capacity;
+
+    fun init {
+        self->buffer = 0;
+        self->count = 0;
+        self->capacity = 0;
+    }
+
+    fun<(i32 new_capacity)> ensure_capacity {
+        if(new_capacity <= self->capacity) {
+            return;
+        }
+
+        while(self->capacity < new_capacity) {
+            if(self->capacity < 8) {
+                self->capacity = 8;
+            } else {
+                self->capacity = self->capacity * 2;
+            }
+        }
+
+        i8* old = self->buffer;
+        self->buffer = malloc(self->capacity);
+
+        if(old && self->count > 0) {
+            memcpy(old, self->buffer, self->count);
+        }
+    }
+
+    fun<(i8* s)> add {
+        i32 len = strlen(s);
+        i32 new_count = self->count + len;
+
+        self->ensure_capacity(new_count + 1);
+
+        memcpy(s, self->buffer + self->count, len);
+        self->buffer[new_count] = 0;
+
+        self->count = new_count;
+    }
+
+    fun<(i8* s)> init_from {
+        self->init();
+        self->add(s);
+    }
+}
+
+fun<(string_t* s)> printfs {
+    for(i32 i = 0; i < s->count; i = i + 1) {
+        putc(s->buffer[i]);
+    }
+}
+
+fun main() {
+    b_t x;
+    x.a = 5;
+    x.b = 10;
+
+    x.test();
+
+    a_t y = x;
+    y.test();
+
+    string_t text;
+    text.init_from("Hi!");
+    text.add(" What's up?\n");
+
+    printf(&text);
+}

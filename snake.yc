@@ -1,25 +1,25 @@
 import "core" {
-    void puts(i8* s);
-    void puti(i32 i);
+    fun<(i8*)> puts;
+    fun<(i32)> puti;
 
-    i32 rand(i32 from, i32 to);
-    bool get_key(i8 c);
+    fun<i32, (i32, i32)> rand;
+    fun<bool, (i8)> get_key;
 }
 
 import "ctx" {
-    void ctx_fill(i32 color);
-    void ctx_put_pixel(i32 x, i32 y, i32 color);
+    fun<(i32)> ctx_fill;
+    fun<(i32, i32, i32)> ctx_put_pixel;
 }
 
 i8* bump_pointer = &__heap_base;
-i8* malloc(i32 n) {
+fun<i8*, (i32 n)> malloc {
     i8* r = bump_pointer;
     bump_pointer = bump_pointer + n;
 
     return r;
 }
 
-void ctx_draw_rect(i32 x, i32 y, i32 w, i32 h, i32 c) {
+fun<(i32 x, i32 y, i32 w, i32 h, i32 c)> ctx_draw_rect {
     i32 rx = 0;
     i32 ry = 0;
 
@@ -44,7 +44,7 @@ i32 grid_h = 0;
 i32 tick = 0;
 bool game_over = false;
 
-void wrap_coords(i32* x, i32* y) {
+fun<(i32* x, i32* y)> wrap_coords {
     if(*x >= grid_w) {
         *x = 0;
     } else if(*x < 0) {
@@ -58,7 +58,7 @@ void wrap_coords(i32* x, i32* y) {
     }
 }
 
-void move_coords(i32* x, i32* y, i32 dir) {
+fun<(i32* x, i32* y, i32 dir)> move_coords {
     if(dir == 0) {
         *x = *x + 1;
     } else if(dir == 1) {
@@ -70,7 +70,7 @@ void move_coords(i32* x, i32* y, i32 dir) {
     }
 }
 
-i32 dir_invert(i32 dir) {
+fun<i32, (i32 dir)> dir_invert {
     if(dir == 0) {
         return 1;
     } else if(dir == 1) {
@@ -95,7 +95,7 @@ struct player_t : entity_t {
     i32 size;
     i32 dir;
 
-    void init() {
+    fun init {
         self->x = 4;
         self->y = 4;
         self->color = 2;
@@ -108,7 +108,7 @@ struct player_t : entity_t {
         }
     }
 
-    void draw_head() {
+    fun draw_head {
         i32 x = self->x * s;
         i32 y = self->y * s;
         i32 dir = self->body[0];
@@ -130,7 +130,7 @@ struct player_t : entity_t {
         }
     }
 
-    void draw() {
+    fun draw {
         mem i32 x = self->x;
         mem i32 y = self->y;
 
@@ -150,13 +150,13 @@ struct player_t : entity_t {
 }
 
 struct apple_t : entity_t {
-    void init() {
+    fun init {
         self->x = rand(0, grid_w - 1);
         self->y = rand(0, grid_h - 1);
         self->color = 12;
     }
 
-    void draw() {
+    fun draw {
         ctx_draw_rect(self->x * s, self->y * s, s, s, self->color);
     }
 }
@@ -164,7 +164,7 @@ struct apple_t : entity_t {
 player_t player;
 apple_t apple;
 
-void mainloop() {
+fun mainloop {
     if(game_over) {
         return;
     }
@@ -226,7 +226,7 @@ void mainloop() {
     player.draw();
 }
 
-void main() {
+fun main {
     puts("Snake in yC!");
 
     grid_w = w / s;

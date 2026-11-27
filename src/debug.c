@@ -174,6 +174,9 @@ static void print_token_type(tokentype_e type) {
     case TOKEN_COLON:
         printf("TOKEN_COLON");
         break;
+    case TOKEN_FUN:
+        printf("TOKEN_FUN");
+        break;
     default:
         printf("UNKNOWN_TOKEN");
         break;

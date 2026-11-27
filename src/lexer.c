@@ -168,6 +168,8 @@ static tokentype_e identifier_type() {
                 return check_keyword(2, 1, "4", TOKEN_F64);
             case 'o':
                 return check_keyword(2, 1, "r", TOKEN_FOR);
+            case 'u':
+                return check_keyword(2, 1, "n", TOKEN_FUN);
             }
         }
 
