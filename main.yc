@@ -16,18 +16,67 @@ struct test_t {
     i32 a;
     i32 b;
 
+    test_t* c;
+    i32* d;
+
     fun test {
         puts("hi!!");
         puti(self->b);
     }
 }
 
-fun main {
-    puti(check_key_a('a'));
-    puts("bitch yo\n");
+fun<(i32 i)> println {
+    puti(i);
+    putc('\n');
+}
 
-    mem i32 x = 100;
-    mem test_t* a = (test_t*)&__heap_base;
+fun main {
+    if(0) {
+        return;
+    }
+
+    println(check_key_a('a'));
+
+    mem test_t* a = &__heap_base;
+    i32 x = 5;
+    x++;
+    ++x;
+
+    a->c->b = 120;
+
+    //puts("(*(*a).c).b: ");
+    //println(++(*(*a).c).b);
+
+    a->d = (i32*)(&__heap_base + 64);
+    a->d[0] = 16;
+    a->d[1] = 64;
+
+    i32* z = (i32*)(&__heap_base + 16);
+    *z = 10;
+    *(z + 1) = 540;
+    puts("yoyoyo: ");
+    println(++(*++z));
+    //println(--*z);
+    println((*z)++);
+    println(*(z--));
+    puts("check here: ");
+    println((*(a->d++))++);
+    println(*(a->d - 1));
+    println((*(z + 1))++);
+    println(z[1]++);
+    println(z[1]);
+    // (*(z + 1))++ => (*(z + 1)); (*(z + 1)) = (*(z + 1)) + 1
+    (*(z + 1))++;
+    //println((*(z + 1))++);
+    //println(*--z);
+
+    i32 y = x++;
+    puts("y: ");
+    //println(--y);
+    //println(++y);
+    puts("x: ");
+    println(x);
+
     a->b = 50;
     a->test();
 }

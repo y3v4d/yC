@@ -26,11 +26,11 @@ fun<(i32 x, i32 y, i32 w, i32 h, i32 c)> ctx_draw_rect {
     while(ry < h) {
         while(rx < w) {
             ctx_put_pixel(x + rx, y + ry, c);
-            rx = rx + 1;
+            rx++;
         }
 
         rx = 0;
-        ry = ry + 1;
+        ry++;
     }
 }
 
@@ -103,7 +103,7 @@ struct player_t : entity_t {
         self->size = 3;
         self->dir = 4;
 
-        for(i32 i = 0; i < PLAYER_MAX_SIZE; i = i + 1) {
+        for(i32 i = 0; i < PLAYER_MAX_SIZE; i++) {
             self->body[i] = 4;
         }
     }
@@ -134,7 +134,7 @@ struct player_t : entity_t {
         mem i32 x = self->x;
         mem i32 y = self->y;
 
-        for(i32 i = 0; i < self->size; i = i + 1) {
+        for(i32 i = 0; i < self->size; i++) {
             i32 dir = self->body[i];
 
             if(i != 0) {
@@ -186,7 +186,7 @@ fun mainloop {
     }
 
     if(tick == 0) {
-        for(i32 i = player.size - 1; i > 0; i = i - 1) {
+        for(i32 i = player.size - 1; i > 0; i--) {
             player.body[i] = player.body[i - 1];
         }
 
@@ -197,13 +197,13 @@ fun mainloop {
 
         if(player.x == apple.x && player.y == apple.y) {
             apple.init();
-            player.size = player.size + 1;
+            player.size++;
         }
 
         mem i32 x = player.x;
         mem i32 y = player.y;
 
-        for(i32 i = 0; i < player.size - 1; i = i + 1) {
+        for(i32 i = 0; i < player.size - 1; i++) {
             i32 d = player.body[i];
 
             move_coords(&x, &y, dir_invert(d));
@@ -216,8 +216,7 @@ fun mainloop {
         }
     }
 
-    tick = tick + 1;
-    if(tick >= 8) {
+    if(++tick >= 8) {
         tick = 0;
     }
 

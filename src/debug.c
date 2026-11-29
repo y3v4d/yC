@@ -57,9 +57,6 @@ static void print_token_type(tokentype_e type) {
     case TOKEN_SEMICOLON:
         printf("TOKEN_SEMICOLON");
         break;
-    case TOKEN_PRINT:
-        printf("TOKEN_PRINT");
-        break;
     case TOKEN_LEFT_BRACE:
         printf("TOKEN_LEFT_BRACE");
         break;
@@ -176,6 +173,12 @@ static void print_token_type(tokentype_e type) {
         break;
     case TOKEN_FUN:
         printf("TOKEN_FUN");
+        break;
+    case TOKEN_PLUS_PLUS:
+        printf("TOKEN_PLUS_PLUS");
+        break;
+    case TOKEN_MINUS_MINUS:
+        printf("TOKEN_MINUS_MINUS");
         break;
     default:
         printf("UNKNOWN_TOKEN");

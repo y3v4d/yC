@@ -176,8 +176,6 @@ static tokentype_e identifier_type() {
         return TOKEN_IDENTIFIER;
     case 't':
         return check_keyword(1, 3, "rue", TOKEN_TRUE);
-    case 'p':
-        return check_keyword(1, 4, "rint", TOKEN_PRINT);
     case 'e':
         return check_keyword(1, 3, "lse", TOKEN_ELSE);
     case 'b':
@@ -241,6 +239,11 @@ token_t lexer_token() {
 
     switch (c) {
     case '+':
+        if (peek() == '+') {
+            advance();
+            return token_create(TOKEN_PLUS_PLUS);
+        }
+
         return token_create(TOKEN_PLUS);
     case '-':
         if (is_digit(peek())) {
@@ -248,6 +251,9 @@ token_t lexer_token() {
         } else if (peek() == '>') {
             advance();
             return token_create(TOKEN_ARROW);
+        } else if (peek() == '-') {
+            advance();
+            return token_create(TOKEN_MINUS_MINUS);
         }
 
         return token_create(TOKEN_MINUS);
