@@ -195,8 +195,6 @@ static tokentype_e identifier_type() {
         return TOKEN_IDENTIFIER;
     case 'v':
         return check_keyword(1, 3, "oid", TOKEN_VOID);
-    case 'c':
-        return check_keyword(1, 3, "har", TOKEN_CHAR);
     case 'w':
         return check_keyword(1, 4, "hile", TOKEN_WHILE);
     case 'r':

@@ -30,10 +30,33 @@ fun<(i32 i)> println {
     putc('\n');
 }
 
+i32 a = &__heap_base;
+i32* b = &a - &a + 5;
+i8* uuu = &__heap_base;
+test_t c;
+
 fun main {
     if(0) {
         return;
     }
+
+    i32 x = 10;
+
+    println(a);
+    println(&__heap_base);
+    println(&__heap_base + 5);
+    println(b);
+    println(&c.b);
+    println(&c.b - 1 * x);
+    println(5 - 1 * x);
+    println(&a);
+    println(&b - &a);
+    println(&*&*&a);
+    println(&a);
+    println(b);
+    println(a);
+    *((i32*)b) = 10;
+    println(a);
 
     println(check_key_a('a'));
 

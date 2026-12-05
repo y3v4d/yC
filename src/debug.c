@@ -90,9 +90,6 @@ static void print_token_type(tokentype_e type) {
     case TOKEN_DOT:
         printf("TOKEN_DOT");
         break;
-    case TOKEN_CHAR:
-        printf("TOKEN_CHAR");
-        break;
     case TOKEN_VOID:
         printf("TOKEN_VOID");
         break;

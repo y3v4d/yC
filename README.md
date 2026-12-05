@@ -106,7 +106,6 @@ fun main {
 - Add support for file includes and function exports
 - Add support for +=, -=, *=, /=, etc...
 - Add unit tests for the compiler
-- Add compile time binary operations for constant values
 - Refactor compilation process to output wasm binary directly
 - Add a standard library
 - Self-hosting

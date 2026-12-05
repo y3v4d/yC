@@ -33,7 +33,6 @@ typedef enum {
     TYPE_I64,
     TYPE_F32,
     TYPE_F64,
-    TYPE_CHAR,
     TYPE_STRUCT,
     TYPE_FUN,
 
@@ -49,8 +48,8 @@ typedef enum {
     SFLAG_NONE = 0,
     SFLAG_ABSOLUTE = 1 << 0,
     SFLAG_MEM = 1 << 1,
-    SFLAG_GLOBAL = 1 << 2,
-    SFLAG_PARAM = 1 << 3
+    SFLAG_PARAM = 1 << 2,
+    SFLAG_LAZY = 1 << 3
 } symflag_e;
 
 typedef union {
@@ -126,18 +125,32 @@ typedef struct stackv_t {
     } as;
 } stackv_t;
 
+typedef enum {
+    CTYPE_UNKNOWN = 0,
+    CTYPE_CONST = 1 << 0,
+    CTYPE_STRING = 1 << 1,
+    CTYPE_UNINITIALIZED = 1 << 2,
+    CTYPE_LAZY = 1 << 3
+} consttype_e;
+
 typedef struct {
     type_e type;
-    bool is_sym;
+    consttype_e ctype;
+
     int offset;
     int size;
 
     union {
         const_u c;
         const char *string;
-        sym_t *sym;
+        stackv_t vlazy;
     } as;
 } const_t;
+
+typedef struct {
+    int offset;
+    sym_t *sym;
+} fixup_t;
 
 typedef struct {
     char *buffer;
@@ -160,6 +173,9 @@ typedef struct {
 
     const_t consts[256];
     int const_count;
+
+    fixup_t fixups[256];
+    int fixup_count;
 
     int data_offset;
     sym_t *frame_ptr;
@@ -222,6 +238,7 @@ static void compiler_init() {
     compiler.data_offset = 0;
     compiler.loop_counter = 0;
     compiler.sstack_count = 0;
+    compiler.fixup_count = 0;
 
     compiler.structdef_count = 0;
     compiler.funtype_count = 0;
@@ -313,9 +330,6 @@ static type_e token_to_type(tokentype_e type, bool is_pointer) {
     case TOKEN_VOID:
         base_type = TYPE_VOID;
         break;
-    case TOKEN_CHAR:
-        base_type = TYPE_CHAR;
-        break;
     default:
         return TYPE_UNKNOWN;
     }
@@ -363,8 +377,8 @@ static int create_or_get_funtype(type_e return_type, type_e *params,
 
 static bool iss_absolute(sym_t *sym) { return (sym->flags & SFLAG_ABSOLUTE); }
 static bool iss_mem(sym_t *sym) { return (sym->flags & SFLAG_MEM); }
-static bool iss_global(sym_t *sym) { return (sym->flags & SFLAG_GLOBAL); }
 static bool iss_param(sym_t *sym) { return (sym->flags & SFLAG_PARAM); }
+static bool iss_lazy(sym_t *sym) { return (sym->flags & SFLAG_LAZY); }
 
 static bool is_type(type_e type, type_e check) {
     return (type & TYPE_BASE_MASK) == check;
@@ -380,7 +394,7 @@ static bool is_wasm_local(sym_t *sym) {
     bool is_mem = iss_mem(sym) || iss_absolute(sym);
     bool is_param_struct = is_struct(sym->type) && iss_param(sym);
 
-    return !is_mem && !is_param_struct && !iss_global(sym);
+    return !is_mem && !is_param_struct;
 }
 
 static bool isv_sym(stackvtype_e type) { return (type & VTYPE_SYM); }
@@ -398,6 +412,7 @@ static int get_type_size(type_e type) {
 
     switch (type & TYPE_BASE_MASK) {
     case TYPE_I8:
+    case TYPE_BOOL:
         return 1;
     case TYPE_I16:
         return 2;
@@ -409,10 +424,6 @@ static int get_type_size(type_e type) {
         return 4;
     case TYPE_F64:
         return 8;
-    case TYPE_CHAR:
-        return 1;
-    case TYPE_BOOL:
-        return 1;
     case TYPE_FUN:
         return 0;
     case TYPE_STRUCT: {
@@ -440,7 +451,6 @@ static type_e match_type() {
     case TOKEN_F32:
     case TOKEN_F64:
     case TOKEN_BOOL:
-    case TOKEN_CHAR:
         matched_primitive = true;
         break;
     default:
@@ -542,14 +552,13 @@ static void print_const(type_e type, const_u c) {
     }
 
     switch (type & TYPE_BASE_MASK) {
+    case TYPE_BOOL:
     case TYPE_I8:
         printf("%d", c.i8);
         break;
     case TYPE_I16:
         printf("%d", c.i16);
         break;
-    case TYPE_BOOL:
-    case TYPE_CHAR:
     case TYPE_I32:
         printf("%d", c.i32);
         break;
@@ -578,8 +587,7 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
             result.i32 = self.i32;
         } else if (is_type(from, TYPE_I64)) {
             result.i32 = self.i64;
-        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_CHAR) ||
-                   is_type(from, TYPE_BOOL)) {
+        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_BOOL)) {
             result.i32 = self.i8;
         } else if (is_type(from, TYPE_I16)) {
             result.i32 = self.i16;
@@ -595,7 +603,7 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
             result.i32 = self.i32;
         } else if (is_type(to, TYPE_I64)) {
             result.i64 = self.i32;
-        } else if (is_type(to, TYPE_I8) || is_type(to, TYPE_CHAR)) {
+        } else if (is_type(to, TYPE_I8)) {
             result.i8 = self.i32;
         } else if (is_type(to, TYPE_I16)) {
             result.i16 = self.i32;
@@ -613,8 +621,7 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
             result.i32 = self.i32;
         } else if (is_type(from, TYPE_I64)) {
             result.i32 = self.i64;
-        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_CHAR) ||
-                   is_type(from, TYPE_BOOL)) {
+        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_BOOL)) {
             result.i32 = self.i8;
         } else if (is_type(from, TYPE_I16)) {
             result.i32 = self.i16;
@@ -628,8 +635,7 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
     } else if (is_type(to, TYPE_I64)) {
         if (is_type(from, TYPE_I32)) {
             result.i64 = self.i32;
-        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_CHAR) ||
-                   is_type(from, TYPE_BOOL)) {
+        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_BOOL)) {
             result.i64 = self.i8;
         } else if (is_type(from, TYPE_I16)) {
             result.i64 = self.i16;
@@ -640,11 +646,10 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
         } else {
             error("Unsupported type for cast_const.");
         }
-    } else if (is_type(to, TYPE_I8) || is_type(to, TYPE_CHAR)) {
+    } else if (is_type(to, TYPE_I8)) {
         if (is_type(from, TYPE_I32)) {
             result.i8 = self.i32;
-        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_CHAR) ||
-                   is_type(from, TYPE_BOOL)) {
+        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_BOOL)) {
             result.i8 = self.i8;
         } else if (is_type(from, TYPE_I16)) {
             result.i8 = self.i16;
@@ -658,8 +663,7 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
     } else if (is_type(to, TYPE_I16)) {
         if (is_type(from, TYPE_I32)) {
             result.i16 = self.i32;
-        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_CHAR) ||
-                   is_type(from, TYPE_BOOL)) {
+        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_BOOL)) {
             result.i16 = self.i8;
         } else if (is_type(from, TYPE_I16)) {
             result.i16 = self.i16;
@@ -675,8 +679,7 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
             result.f32 = self.i32;
         } else if (is_type(from, TYPE_I64)) {
             result.f32 = self.i64;
-        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_CHAR) ||
-                   is_type(from, TYPE_BOOL)) {
+        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_BOOL)) {
             result.f32 = self.i8;
         } else if (is_type(from, TYPE_I16)) {
             result.f32 = self.i16;
@@ -692,8 +695,7 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
             result.f64 = self.i32;
         } else if (is_type(from, TYPE_I64)) {
             result.f64 = self.i64;
-        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_CHAR) ||
-                   is_type(from, TYPE_BOOL)) {
+        } else if (is_type(from, TYPE_I8) || is_type(from, TYPE_BOOL)) {
             result.f64 = self.i8;
         } else if (is_type(from, TYPE_I16)) {
             result.f64 = self.i16;
@@ -707,8 +709,6 @@ static const_u cast_const(const_u self, type_e from, type_e to) {
     } else if (is_type(to, TYPE_BOOL)) {
         if (is_type(from, TYPE_BOOL)) {
             result.i8 = self.i8;
-        } else if (is_type(from, TYPE_CHAR)) {
-            result.i8 = self.i8 != 0;
         } else if (is_type(from, TYPE_I32)) {
             result.i8 = self.i32 != 0;
         } else if (is_type(from, TYPE_I64)) {
@@ -761,7 +761,6 @@ static void write_type(type_e type) {
     switch (type & TYPE_BASE_MASK) {
     case TYPE_I8:
     case TYPE_I16:
-    case TYPE_CHAR:
     case TYPE_BOOL:
     case TYPE_STRUCT:
     case TYPE_I32:
@@ -829,7 +828,6 @@ static void write_const(const_u c, type_e type) {
     case TYPE_I64:
         write_long(c.i64);
         break;
-    case TYPE_CHAR:
     case TYPE_BOOL:
     case TYPE_I8:
         write_int(c.i8);
@@ -853,6 +851,16 @@ static void write_i32_const(int value) {
     write_string("i32.const ");
     write_int(value);
     write_string("\n");
+}
+
+static void write_fixup(sym_t *sym) {
+    write_string("i32.const ");
+
+    fixup_t *fixup = &compiler.fixups[compiler.fixup_count++];
+    fixup->offset = compiler.current - compiler.buffer;
+    fixup->sym = sym;
+
+    write_string("000000000\n");
 }
 
 static void write_i32_add(int value) {
@@ -889,7 +897,7 @@ static void iwrite_load(type_e type) {
     }
 
     write_type(type);
-    if (is_type(type, TYPE_CHAR) || is_type(type, TYPE_BOOL)) {
+    if (is_type(type, TYPE_BOOL)) {
         write_string(".load8_u\n");
     } else if (is_type(type, TYPE_I8)) {
         write_string(".load8_s\n");
@@ -1048,8 +1056,7 @@ static void iwrite_store(type_e type) {
     } else {
         write_type(type);
 
-        if (is_type(type, TYPE_CHAR) || is_type(type, TYPE_I8) ||
-            is_type(type, TYPE_BOOL)) {
+        if (is_type(type, TYPE_I8) || is_type(type, TYPE_BOOL)) {
             write_string(".store8\n");
         } else if (is_type(type, TYPE_I16)) {
             write_string(".store16\n");
@@ -1067,7 +1074,7 @@ static bool write_convert(type_e from, type_e to) {
             // no conversion needed
         } else if (is_type(to, TYPE_I64)) {
             write_string("i64.extend_i32_s\n");
-        } else if (is_type(to, TYPE_I8) || is_type(to, TYPE_CHAR)) {
+        } else if (is_type(to, TYPE_I8)) {
             write_string("i32.extend8_s\n");
         } else if (is_type(to, TYPE_I16)) {
             write_string("i32.extend16_s\n");
@@ -1084,8 +1091,7 @@ static bool write_convert(type_e from, type_e to) {
         }
     } else if (is_pointer(to)) {
         if (is_type(from, TYPE_I32) || is_type(from, TYPE_I8) ||
-            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL) ||
-            is_type(from, TYPE_CHAR)) {
+            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL)) {
             // no conversion needed
         } else if (is_type(from, TYPE_I64)) {
             write_string("i32.wrap_i64\n");
@@ -1099,7 +1105,7 @@ static bool write_convert(type_e from, type_e to) {
             error("Unsupported type conversion.");
             return false;
         }
-    } else if (is_type(to, TYPE_I8) || is_type(to, TYPE_CHAR)) {
+    } else if (is_type(to, TYPE_I8)) {
         if (is_type(from, TYPE_I32) || is_type(from, TYPE_I16)) {
             write_string("i32.extend8_s\n");
         } else if (is_type(from, TYPE_I64)) {
@@ -1111,8 +1117,7 @@ static bool write_convert(type_e from, type_e to) {
         } else if (is_type(from, TYPE_F64)) {
             write_string("i32.trunc_f64_s\n");
             write_string("i32.extend8_s\n");
-        } else if (is_type(from, TYPE_CHAR) || is_type(from, TYPE_BOOL) ||
-                   is_type(from, TYPE_I8)) {
+        } else if (is_type(from, TYPE_BOOL) || is_type(from, TYPE_I8)) {
             // no conversion needed
         } else {
             error("Unsupported type conversion.");
@@ -1130,8 +1135,8 @@ static bool write_convert(type_e from, type_e to) {
         } else if (is_type(from, TYPE_F64)) {
             write_string("i32.trunc_f64_s\n");
             write_string("i32.extend16_s\n");
-        } else if (is_type(from, TYPE_CHAR) || is_type(from, TYPE_BOOL) ||
-                   is_type(from, TYPE_I8) || is_type(from, TYPE_I16)) {
+        } else if (is_type(from, TYPE_BOOL) || is_type(from, TYPE_I8) ||
+                   is_type(from, TYPE_I16)) {
             // no conversion needed
         } else {
             error("Unsupported type conversion.");
@@ -1139,8 +1144,7 @@ static bool write_convert(type_e from, type_e to) {
         }
     } else if (is_type(to, TYPE_I32)) {
         if (is_type(from, TYPE_I32) || is_type(from, TYPE_I8) ||
-            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL) ||
-            is_type(from, TYPE_CHAR)) {
+            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL)) {
             // no conversion needed
         } else if (is_type(from, TYPE_I64)) {
             write_string("i32.wrap_i64\n");
@@ -1154,8 +1158,7 @@ static bool write_convert(type_e from, type_e to) {
         }
     } else if (is_type(to, TYPE_I64)) {
         if (is_type(from, TYPE_I32) || is_type(from, TYPE_I8) ||
-            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL) ||
-            is_type(from, TYPE_CHAR)) {
+            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL)) {
             write_string("i64.extend_i32_s\n");
         } else if (is_type(from, TYPE_I64)) {
             // no conversion needed
@@ -1169,8 +1172,7 @@ static bool write_convert(type_e from, type_e to) {
         }
     } else if (is_type(to, TYPE_F32)) {
         if (is_type(from, TYPE_I32) || is_type(from, TYPE_I8) ||
-            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL) ||
-            is_type(from, TYPE_CHAR)) {
+            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL)) {
             write_string("f32.convert_i32_s\n");
         } else if (is_type(from, TYPE_I64)) {
             write_string("f32.convert_i64_s\n");
@@ -1184,8 +1186,7 @@ static bool write_convert(type_e from, type_e to) {
         }
     } else if (is_type(to, TYPE_F64)) {
         if (is_type(from, TYPE_I32) || is_type(from, TYPE_I8) ||
-            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL) ||
-            is_type(from, TYPE_CHAR)) {
+            is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL)) {
             write_string("f64.convert_i32_s\n");
         } else if (is_type(from, TYPE_I64)) {
             write_string("f64.convert_i64_s\n");
@@ -1199,7 +1200,7 @@ static bool write_convert(type_e from, type_e to) {
         }
     } else if (is_type(to, TYPE_BOOL)) {
         if (is_type(from, TYPE_I32) || is_type(from, TYPE_I8) ||
-            is_type(from, TYPE_I16) || is_type(from, TYPE_CHAR)) {
+            is_type(from, TYPE_I16)) {
             write_string("i32.const 0\n");
             write_string("i32.ne\n");
         } else if (is_type(from, TYPE_I64)) {
@@ -1246,15 +1247,17 @@ static void write_address_sym(sym_t *sym, int offset) {
         return;
     }
 
+    if (iss_lazy(sym)) {
+        write_fixup(sym);
+        return;
+    }
+
     if (iss_absolute(sym)) {
         write_i32_const(sym->payload + offset);
         return;
     }
 
-    if (iss_global(sym)) { // for now, only wasm global is __heap_base which
-                           // value is an address so let's just get it
-        iwrite_global_get(sym->name);
-    } else if (iss_mem(sym)) {
+    if (iss_mem(sym)) {
         write_string("local.get $fp\n");
         offset += sym->payload;
         compiler.used_fp = true;
@@ -1405,7 +1408,7 @@ static const_u get_one_const_for_type(type_e type) {
         c.i32 = 1;
     } else if (is_type(type, TYPE_I64)) {
         c.i64 = 1;
-    } else if (is_type(type, TYPE_I8) || is_type(type, TYPE_CHAR)) {
+    } else if (is_type(type, TYPE_I8) || is_type(type, TYPE_BOOL)) {
         c.i8 = 1;
     } else if (is_type(type, TYPE_I16)) {
         c.i16 = 1;
@@ -1414,7 +1417,7 @@ static const_u get_one_const_for_type(type_e type) {
     } else if (is_type(type, TYPE_F64)) {
         c.f64 = 1.0;
     } else {
-        error("Unsupported type for postfix operator.");
+        error("Unsupported type for constant one.");
     }
 
     return c;
@@ -1569,21 +1572,74 @@ static void boolean() {
     }
 }
 
-static void bitwise() {
-    tokentype_e op_type = parser.previous.type;
-    prec_e precedence = get_rule(op_type)->precedence;
+static bool convert_to_const(stackv_t *s) {
+    if (isv_stack(s->type) || isv_lvalue(s->type)) {
+        return false;
+    }
 
-    stackv_t *a = top_vstack();
-    load_vstack(NULL);
+    if (isv_const(s->type)) {
+        return true;
+    }
 
-    expression((prec_e)(precedence + 1));
+    if (isv_sym(s->type) && iss_absolute(s->as.sym) && !iss_lazy(s->as.sym)) {
+        s->type = VTYPE_CONST;
+        s->as.c.i32 = s->as.sym->payload + s->offset;
+        s->offset = 0;
 
-    stackv_t *b = top_vstack();
-    load_vstack(NULL);
+        return true;
+    }
 
-    pop_vstack();
-    pop_vstack();
+    return false;
+}
 
+#define INT_TYPE_TO_FIELD(X)                                                   \
+    X(TYPE_I8, i8)                                                             \
+    X(TYPE_I16, i16)                                                           \
+    X(TYPE_I32, i32)                                                           \
+    X(TYPE_I64, i64)
+
+#define TYPE_TO_FIELD(X)                                                       \
+    X(TYPE_I8, i8)                                                             \
+    X(TYPE_I16, i16)                                                           \
+    X(TYPE_I32, i32)                                                           \
+    X(TYPE_I64, i64)                                                           \
+    X(TYPE_F32, f32)                                                           \
+    X(TYPE_F64, f64)
+
+#define ARITH_SWITCH(a, b, r, f)                                               \
+    switch (op_type) {                                                         \
+    case TOKEN_PLUS:                                                           \
+        r.f = a.f + b.f;                                                       \
+        break;                                                                 \
+    case TOKEN_MINUS:                                                          \
+        r.f = a.f - b.f;                                                       \
+        break;                                                                 \
+    case TOKEN_STAR:                                                           \
+        r.f = a.f * b.f;                                                       \
+        break;                                                                 \
+    case TOKEN_SLASH:                                                          \
+        r.f = a.f / b.f;                                                       \
+        break;                                                                 \
+    default:                                                                   \
+        error("Expected an arithmetic operator.");                             \
+    }
+
+#define BITWISE_SWITCH(a, b, r, f)                                             \
+    switch (op_type) {                                                         \
+    case TOKEN_AMPERSAND:                                                      \
+        r.f = a.f & b.f;                                                       \
+        break;                                                                 \
+    case TOKEN_BAR:                                                            \
+        r.f = a.f | b.f;                                                       \
+        break;                                                                 \
+    case TOKEN_CARET:                                                          \
+        r.f = a.f ^ b.f;                                                       \
+        break;                                                                 \
+    default:                                                                   \
+        error("Expected a bitwise operator.");                                 \
+    }
+
+static void bitwise(stackv_t *a, stackv_t *b, tokentype_e op_type) {
     if (!is_int_type(a->ctype) || !is_int_type(b->ctype)) {
         error("Bitwise operator requires integer types.");
         return;
@@ -1602,42 +1658,50 @@ static void bitwise() {
 
     type_e target_type = a->ctype;
 
-    switch (op_type) {
-    case TOKEN_AMPERSAND:
-        iwrite_and(target_type);
-        break;
-    case TOKEN_BAR:
-        iwrite_or(target_type);
-        break;
-    case TOKEN_CARET:
-        iwrite_xor(target_type);
-        break;
-    default:
-        error("Expected a bitwise operator.");
-        break;
-    }
+    if (isv_const(a->type) && isv_const(b->type)) {
+        const_u result = {0};
 
-    stackv_t *vresult = push_vstack();
-    vresult->type = VTYPE_STACK;
-    vresult->ctype = target_type;
-    vresult->offset = 0;
+        switch (target_type) {
+#define X(type, field)                                                         \
+    case type:                                                                 \
+        BITWISE_SWITCH(a->as.c, b->as.c, result, field);                       \
+        break;
+            INT_TYPE_TO_FIELD(X)
+        default:
+            error("Unsupported type for bitwise operation.");
+            break;
+#undef X
+        }
+
+        stackv_t *vresult = push_vstack();
+        vresult->type = VTYPE_CONST;
+        vresult->ctype = target_type;
+        vresult->offset = 0;
+        vresult->as.c = result;
+    } else {
+        switch (op_type) {
+        case TOKEN_AMPERSAND:
+            iwrite_and(target_type);
+            break;
+        case TOKEN_BAR:
+            iwrite_or(target_type);
+            break;
+        case TOKEN_CARET:
+            iwrite_xor(target_type);
+            break;
+        default:
+            error("Expected a bitwise operator.");
+            break;
+        }
+
+        stackv_t *vresult = push_vstack();
+        vresult->type = VTYPE_STACK;
+        vresult->ctype = target_type;
+        vresult->offset = 0;
+    }
 }
 
-static void binary() {
-    tokentype_e op_type = parser.previous.type;
-    prec_e precedence = get_rule(op_type)->precedence;
-
-    stackv_t *a = top_vstack();
-    load_vstack(NULL);
-
-    expression((prec_e)(precedence + 1));
-
-    stackv_t *b = top_vstack();
-    load_vstack(NULL);
-
-    pop_vstack();
-    pop_vstack();
-
+static void arithmethic(stackv_t *a, stackv_t *b, tokentype_e op_type) {
     if (!is_numeric_type(a->ctype) || !is_numeric_type(b->ctype)) {
         error("Binary operator requires numeric types.");
         return;
@@ -1677,10 +1741,18 @@ static void binary() {
                 "Pointer arithmetic can only be performed with integer types.");
             return;
         } else {
+            if (isv_const(b->type)) {
+                b->as.c = cast_const(b->as.c, b->ctype, TYPE_I32);
+            }
+
             int size = get_type_size(a->ctype & ~TYPE_POINTER_FLAG);
             if (size > 1) {
-                write_i32_const(size);
-                iwrite_mul(TYPE_I32);
+                if (isv_const(b->type)) {
+                    b->as.c.i32 *= size;
+                } else {
+                    write_i32_const(size);
+                    iwrite_mul(TYPE_I32);
+                }
             }
         }
     }
@@ -1699,37 +1771,110 @@ static void binary() {
 
     type_e target_type = a->ctype;
 
-    switch (op_type) {
-    case TOKEN_PLUS:
-        iwrite_add(target_type);
-        break;
-    case TOKEN_MINUS:
-        iwrite_sub(target_type);
+    if (isv_const(a->type) && isv_const(b->type)) {
+        const_u result = {0};
 
         if (is_pointer(a->ctype) && is_pointer(b->ctype)) {
             int size = get_type_size(a->ctype & ~TYPE_POINTER_FLAG);
-            if (size > 1) {
-                write_i32_const(size);
-                iwrite_div(TYPE_I32);
+            result.i32 = (a->as.c.i32 - b->as.c.i32) / size;
+        } else if (is_pointer(a->ctype)) {
+            if (op_type == TOKEN_PLUS) {
+                result.i32 = a->as.c.i32 + b->as.c.i32;
+            } else if (op_type == TOKEN_MINUS) {
+                result.i32 = a->as.c.i32 - b->as.c.i32;
+            }
+        } else {
+            switch (target_type) {
+#define X(type, field)                                                         \
+    case type:                                                                 \
+        ARITH_SWITCH(a->as.c, b->as.c, result, field);                         \
+        break;
+                TYPE_TO_FIELD(X)
+            default:
+                error("Unsupported type for binary operation.");
+                break;
+#undef X
             }
         }
 
-        break;
-    case TOKEN_STAR:
-        iwrite_mul(target_type);
-        break;
-    case TOKEN_SLASH:
-        iwrite_div(target_type);
-        break;
-    default:
-        error("Expected a binary operator.");
-        break;
+        stackv_t *vresult = push_vstack();
+        vresult->type = VTYPE_CONST;
+        vresult->ctype = target_type;
+        vresult->offset = 0;
+        vresult->as.c = result;
+    } else {
+        switch (op_type) {
+        case TOKEN_PLUS:
+            iwrite_add(target_type);
+            break;
+        case TOKEN_MINUS:
+            iwrite_sub(target_type);
+
+            if (is_pointer(a->ctype) && is_pointer(b->ctype)) {
+                int size = get_type_size(a->ctype & ~TYPE_POINTER_FLAG);
+                if (size > 1) {
+                    write_i32_const(size);
+                    iwrite_div(TYPE_I32);
+                }
+            }
+
+            break;
+        case TOKEN_STAR:
+            iwrite_mul(target_type);
+            break;
+        case TOKEN_SLASH:
+            iwrite_div(target_type);
+            break;
+        default:
+            error("Expected a binary operator.");
+            break;
+        }
+
+        stackv_t *vresult = push_vstack();
+        vresult->type = VTYPE_STACK;
+        vresult->ctype = target_type;
+        vresult->offset = 0;
+    }
+}
+
+static void binary() {
+    tokentype_e op_type = parser.previous.type;
+    prec_e precedence = get_rule(op_type)->precedence;
+
+    stackv_t *a = top_vstack();
+
+    stackv_t copy_a = *a;
+    char *checkpoint = NULL;
+    int last_fixup_count = compiler.fixup_count;
+
+    if (convert_to_const(&copy_a)) {
+        checkpoint = compiler.current;
     }
 
-    stackv_t *vresult = push_vstack();
-    vresult->type = VTYPE_STACK;
-    vresult->ctype = target_type;
-    vresult->offset = 0;
+    load_vstack(NULL);
+
+    expression((prec_e)(precedence + 1));
+
+    stackv_t *b = top_vstack();
+
+    if (checkpoint && convert_to_const(b)) {
+        compiler.current = checkpoint;
+        compiler.fixup_count = last_fixup_count;
+
+        *a = copy_a;
+    } else {
+        load_vstack(NULL);
+    }
+
+    pop_vstack();
+    pop_vstack();
+
+    if (op_type == TOKEN_AMPERSAND || op_type == TOKEN_BAR ||
+        op_type == TOKEN_CARET) {
+        bitwise(a, b, op_type);
+    } else {
+        arithmethic(a, b, op_type);
+    }
 }
 
 static void unary() {
@@ -1769,7 +1914,8 @@ static void unary() {
 
         if (!is_type(vtop->ctype, TYPE_BOOL)) {
             if (!write_convert(vtop->ctype, TYPE_BOOL)) {
-                error("Cannot convert type to boolean for unary '!' operator.");
+                error("Cannot convert type to boolean for unary '!' "
+                      "operator.");
                 return;
             }
 
@@ -2033,10 +2179,11 @@ static void address() {
     if (isv_sym(vtop->type)) {
         sym_t *sym = vtop->as.sym;
         if (!iss_mem(sym) && !is_pointer(sym->type)) {
-            error(
-                "Cannot take the address of a local variable that is not on "
-                "the "
-                "stack. Try to add 'mem' keyword to the variable declaration.");
+            error("Cannot take the address of a local variable that is not "
+                  "on "
+                  "the "
+                  "stack. Try to add 'mem' keyword to the variable "
+                  "declaration.");
             return;
         }
     }
@@ -2102,7 +2249,7 @@ static void assignment() {
 static void character() {
     stackv_t *vresult = push_vstack();
     vresult->type = VTYPE_CONST;
-    vresult->ctype = TYPE_CHAR;
+    vresult->ctype = TYPE_I8;
     vresult->offset = 0;
 
     char c = parser.previous.start[1];
@@ -2138,13 +2285,13 @@ static void character() {
 static void string() {
     stackv_t *vresult = push_vstack();
     vresult->type = VTYPE_CONST;
-    vresult->ctype = TYPE_CHAR | TYPE_POINTER_FLAG;
+    vresult->ctype = TYPE_I8 | TYPE_POINTER_FLAG;
     vresult->offset = 0;
 
     const_t *string_const = &compiler.consts[compiler.const_count++];
 
-    string_const->is_sym = false;
-    string_const->type = TYPE_CHAR | TYPE_POINTER_FLAG;
+    string_const->type = TYPE_I8 | TYPE_POINTER_FLAG;
+    string_const->ctype = CTYPE_STRING;
     string_const->offset = compiler.data_offset;
     string_const->size = parser.previous.length - 2;
     string_const->as.string = parser.previous.start + 1;
@@ -2669,8 +2816,9 @@ static void named_var(type_e type, bool is_mem) {
         sym->payload = 16384 + compiler.data_offset;
 
         const_t *global_const = &compiler.consts[compiler.const_count++];
+
         global_const->type = type;
-        global_const->is_sym = false;
+        global_const->ctype = CTYPE_UNINITIALIZED;
         global_const->offset = compiler.data_offset;
         global_const->size = get_type_size(type);
 
@@ -2683,24 +2831,27 @@ static void named_var(type_e type, bool is_mem) {
             pop_vstack();
 
             if (isv_lvalue(vtop->type)) {
-                error("Cannot assign an lvalue to a global variable.");
+                error("Cannot assign an lvalue to a top variable.");
                 return;
             }
 
-            if (isv_sym(vtop->type)) {
-                global_const->is_sym = true;
-                global_const->as.sym = vtop->as.sym;
-            } else if (isv_const(vtop->type)) {
-                if (vtop->ctype != type) {
-                    global_const->as.c =
-                        cast_const(vtop->as.c, vtop->ctype, type);
-                } else {
-                    global_const->as.c = vtop->as.c;
-                }
-            } else {
-                error(
-                    "Cannot assign a non-constant value to a global variable.");
+            if (isv_sym(vtop->type) && iss_lazy(vtop->as.sym)) {
+                global_const->ctype = CTYPE_LAZY;
+                global_const->as.vlazy = *vtop;
                 return;
+            }
+
+            if (!convert_to_const(vtop)) {
+                error("Top variable initializers must be constant "
+                      "expressions.");
+                return;
+            }
+
+            global_const->ctype = CTYPE_CONST;
+            if (vtop->ctype != type) {
+                global_const->as.c = cast_const(vtop->as.c, vtop->ctype, type);
+            } else {
+                global_const->as.c = vtop->as.c;
             }
         }
 
@@ -2740,7 +2891,8 @@ static token_t create_struct_func_name(token_t struct_name, token_t func_name) {
 
 static void function(token_t name, funtype_t *type, structdef_t *structdef) {
     if (compiler.scope_depth > 0) {
-        error("Functions cannot be declared inside other functions or blocks.");
+        error("Functions cannot be declared inside other functions or "
+              "blocks.");
         return;
     }
 
@@ -2770,6 +2922,7 @@ static void function(token_t name, funtype_t *type, structdef_t *structdef) {
     compiler.sstack_atleast = 0;
     compiler.used_fp = false;
 
+    int last_fixup_count = compiler.fixup_count;
     int frame_ptr = compiler.sym_count;
     sym_t *last_frame_ptr = compiler.frame_ptr;
 
@@ -2865,6 +3018,13 @@ static void function(token_t name, funtype_t *type, structdef_t *structdef) {
             iwrite_local_get(i - frame_ptr);
             iwrite_store(sym->type);
         }
+    }
+
+    int header_size = compiler.current - checkpoint;
+
+    for (int i = last_fixup_count; i < compiler.fixup_count; ++i) {
+        fixup_t *fixup = &compiler.fixups[i];
+        fixup->offset += header_size;
     }
 
     memcpy(compiler.current, scratch, body_count);
@@ -2993,7 +3153,8 @@ static void struct_declaration() {
         type_e field_type;
         if ((field_type = match_type())) {
             if (had_function) {
-                error("Struct variables cannot be declared after a function.");
+                error("Struct variables cannot be declared after a "
+                      "function.");
                 return;
             }
 
@@ -3185,8 +3346,8 @@ static void module() {
     sym_t *heap_base_sym = &compiler.syms[compiler.sym_count++];
     heap_base_sym->name.start = "__heap_base";
     heap_base_sym->name.length = 11;
-    heap_base_sym->type = TYPE_CHAR | TYPE_POINTER_FLAG;
-    heap_base_sym->flags = SFLAG_GLOBAL;
+    heap_base_sym->type = TYPE_I8 | TYPE_POINTER_FLAG;
+    heap_base_sym->flags = SFLAG_ABSOLUTE | SFLAG_MEM | SFLAG_LAZY;
     heap_base_sym->depth = 0;
 
     while (parser.current.type != TOKEN_EOF && !parser.had_error) {
@@ -3198,17 +3359,76 @@ static void module() {
     }
 
     heap_base_sym->payload = 16384 + compiler.data_offset;
+    heap_base_sym->flags &= ~SFLAG_LAZY;
+
+    for (int i = 0; i < compiler.fixup_count; i++) {
+        fixup_t *fixup = &compiler.fixups[i];
+        char *buffer = compiler.buffer + fixup->offset;
+        sym_t *sym = fixup->sym;
+
+        if (!iss_absolute(sym)) {
+            error("Symbol is not absolute and cannot be used in a fixup.");
+            continue;
+        }
+
+        if (iss_lazy(sym)) {
+            error("Symbol is still lazy and cannot be used in a fixup.");
+            continue;
+        }
+
+        int v = sym->payload;
+        char *last = buffer + 8;
+
+        while (v > 0 && last != buffer) {
+            int digit = v % 10;
+            *last = '0' + digit;
+            v /= 10;
+            last--;
+        }
+
+        if (v > 0) {
+            error("Fixup value is too large to fit in the buffer.");
+            continue;
+        }
+
+        *last = ' ';
+        while (last != buffer) {
+            last--;
+            *last = ' ';
+        }
+    }
 
     for (int i = 0; i < compiler.const_count; i++) {
         const_t *const_value = &compiler.consts[i];
         char buffer[32];
+
+        if (const_value->ctype == CTYPE_LAZY) {
+            stackv_t *vlazy = &const_value->as.vlazy;
+            if (!convert_to_const(vlazy)) {
+                error("Lazy constant could not be converted to a constant.");
+                continue;
+            }
+
+            const_value->ctype = CTYPE_CONST;
+
+            if (vlazy->ctype != const_value->type) {
+                const_value->as.c =
+                    cast_const(vlazy->as.c, vlazy->ctype, const_value->type);
+            } else {
+                const_value->as.c = vlazy->as.c;
+            }
+        }
 
         write_string("(data (i32.const ");
         snprintf(buffer, sizeof(buffer), "%d", 16384 + const_value->offset);
         write_string(buffer);
         write_string(") \"");
 
-        if (is_type(const_value->type, TYPE_CHAR)) {
+        if (const_value->ctype == CTYPE_UNINITIALIZED) {
+            for (int j = 0; j < const_value->size; j++) {
+                write_string("\\00");
+            }
+        } else if (const_value->ctype == CTYPE_STRING) {
             const char *str = const_value->as.string;
             for (int j = 0; j < const_value->size; j++) {
                 char c = str[j];
@@ -3224,12 +3444,13 @@ static void module() {
             }
 
             write_string("\\00");
-        } else if (is_pointer(const_value->type)) {
-            int offset = const_value->is_sym ? const_value->as.sym->payload
-                                             : const_value->as.c.i32;
-
+        } else if (const_value->ctype != CTYPE_CONST) {
+            error("Unsupported constant type for data segment creation.");
+            continue;
+        } else if (is_pointer(const_value->type) ||
+                   is_type(const_value->type, TYPE_I32)) {
             for (int j = 0; j < 4; ++j) {
-                unsigned char byte = (offset >> (j * 8)) & 0xFF;
+                unsigned char byte = (const_value->as.c.i32 >> (j * 8)) & 0xFF;
                 snprintf(buffer, sizeof(buffer), "\\%02x", byte);
                 write_string(buffer);
             }
@@ -3240,12 +3461,6 @@ static void module() {
         } else if (is_type(const_value->type, TYPE_I16)) {
             for (int j = 0; j < 2; ++j) {
                 unsigned char byte = (const_value->as.c.i16 >> (j * 8)) & 0xFF;
-                snprintf(buffer, sizeof(buffer), "\\%02x", byte);
-                write_string(buffer);
-            }
-        } else if (is_type(const_value->type, TYPE_I32)) {
-            for (int j = 0; j < 4; ++j) {
-                unsigned char byte = (const_value->as.c.i32 >> (j * 8)) & 0xFF;
                 snprintf(buffer, sizeof(buffer), "\\%02x", byte);
                 write_string(buffer);
             }
@@ -3272,18 +3487,11 @@ static void module() {
                 write_string(buffer);
             }
         } else if (is_type(const_value->type, TYPE_BOOL)) {
-            unsigned char byte = const_value->as.c.i32 != 0 ? 1 : 0;
+            unsigned char byte = const_value->as.c.i8 != 0 ? 1 : 0;
             snprintf(buffer, sizeof(buffer), "\\%02x", byte);
             write_string(buffer);
-        } else if (is_type(const_value->type, TYPE_STRUCT)) {
-            int structdef_index = get_type_data(const_value->type);
-            structdef_t *structdef = &compiler.structdefs[structdef_index];
-
-            for (int j = 0; j < structdef->size; ++j) {
-                write_string("\\00");
-            }
         } else {
-            error("Unsupported constant type for data segment.");
+            error("Unsupported constant type for data segment creation.");
         }
 
         write_string("\")\n");
