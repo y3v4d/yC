@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>yC - Snake</title>
+
+    <style>
+        @font-face {
+          font-family: "MS Sans Serif";
+          src: url("/ms-sans-serif.ttf") format("truetype");
+
+          font-weight: normal;
+          font-style: normal;
+          font-display: swap;
+
+          font-size: 11px;
+        }
+
+        .panel-raised {
+          background-color: #C0C0C0;
+          box-shadow:
+            -1px -1px #0A0A0A inset,
+            1px 1px #FFFFFF inset,
+            -2px -2px #808080 inset,
+            2px 2px #DFDFDF inset;
+        }
+
+        body {
+            -webkit-font-smoothing: none;
+            -moz-osx-font-smoothing: grayscale;
+            text-rendering: optimizeSpeed;
+            font-feature-settings: "liga" off, "clig" off, "calt" off;
+
+            font-family: "MS Sans Serif", sans-serif;
+            font-optical-sizing: none;
+            font-style: normal;
+
+            font-size: 11px;
+            line-height: 12px;
+
+            background-color: #00A0A0;
+
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+
+        canvas {
+            image-rendering: pixelated;
+            width: 640px;
+            height: 480px;
+
+            padding: 4px;
+            box-sizing: border-box;
+        }
+    </style>
+</head>
+<body>
+    <p>Snake in yC</p>
+    <canvas id="canvas" class="panel-raised" width="160" height="120"></canvas>
+    <p id="fpsText">---</p>
+
+    <script>
+        const width = 160;
+        const height = 120;
+        const canvas = document.getElementById("canvas");
+        const fpsText = document.getElementById("fpsText");
+        const ctx = canvas.getContext("2d");
+
+        const keyState = new Array(256).fill(false);
+
+        async function main() {
+            const wasm = await fetch("snake.wasm");
+            const buffer = await wasm.arrayBuffer();
+
+            const { instance } = await WebAssembly.instantiate(buffer, {
+                core: {
+                    print: (arg) => {
+                        console.log(arg);
+                    },
+                    putc: (arg) => {
+                        console.log(String.fromCharCode(arg));
+                    },
+                    puti: (arg) => {
+                        console.log(arg);
+                    },
+                    puts: (arg) => {
+                        let length = 0;
+                        const bytes = new Uint8Array(instance.exports.memory.buffer, arg);
+                        for (let i = 0; ; i++) {
+                            if (bytes[i] === 0) {
+                                break;
+                            }
+                            length++;
+                        }
+
+                        const bytesToDecode = bytes.slice(0, length);
+                        const str = new TextDecoder("utf-8").decode(bytesToDecode);
+
+                        console.log(str);
+                    },
+                    rand: (from, to) => {
+                        return Math.floor(Math.random() * (to - from + 1)) + from;
+                    },
+                    get_key: (key) => {
+                        const code = key & 0xFF;
+                        if (code < 0 || code >= keyState.length) {
+                            console.error(`get_key: Invalid key code: ${code}`);
+                            return 0;
+                        }
+
+                        return keyState[code];
+                    }
+                }
+            });
+
+            let t = 0;
+            let acc = 0;
+            let last_acc = [];
+            let freq = 30;
+
+            const loop = () => {
+                const now = performance.now();
+                instance.exports.mainloop();
+                acc += performance.now() - now;
+
+                ctx.putImageData(imageData, 0, 0);
+
+                if(++t % 30 === 0) {
+                    const timePerFrame = acc / 30;
+
+                    last_acc.push(timePerFrame);
+                    if(last_acc.length > 32) {
+                        last_acc.shift();
+                    }
+
+                    fpsText.textContent = `Time per frame: ${timePerFrame.toFixed(2)} ms, Avg: ${(last_acc.reduce((a, b) => a + b, 0) / last_acc.length).toFixed(2)} ms`;
+
+                    acc = 0;
+                    t = 0;
+                }
+
+                requestAnimationFrame(loop);
+            };
+
+            instance.exports.main();
+
+            const framebuffer = instance.exports.get_framebuffer();
+            const imageData = new ImageData(new Uint8ClampedArray(instance.exports.memory.buffer, framebuffer, width * height * 4), width, height);
+
+            loop();
+        }
+
+        document.addEventListener("keydown", (event) => {
+            keyState[event.keyCode] = true;
+        });
+
+        document.addEventListener("keyup", (event) => {
+            keyState[event.keyCode] = false;
+        });
+
+        main();
+    </script>
+</body>
+</html>

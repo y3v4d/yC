@@ -4,102 +4,10 @@ import "core" {
     fun<(i8*)> puts;
 }
 
-fun<(i8 c)> do_something {
-    puti(c);
-}
-
-fun<bool, (i8 c)> check_key_a {
-    return c == 'a';
-}
-
-struct test_t {
-    i32 a;
-    i32 b;
-
-    test_t* c;
-    i32* d;
-
-    fun test {
-        puts("hi!!");
-        puti(self->b);
-    }
-}
-
-fun<(i32 i)> println {
-    puti(i);
-    putc('\n');
-}
-
-i32 a = &__heap_base;
-i32* b = &a - &a + 5;
-i8* uuu = &__heap_base;
-test_t c;
-
 fun main {
-    if(0) {
-        return;
-    }
-
-    i32 x = 10;
-
-    println(a);
-    println(&__heap_base);
-    println(&__heap_base + 5);
-    println(b);
-    println(&c.b);
-    println(&c.b - 1 * x);
-    println(5 - 1 * x);
-    println(&a);
-    println(&b - &a);
-    println(&*&*&a);
-    println(&a);
-    println(b);
-    println(a);
-    *((i32*)b) = 10;
-    println(a);
-
-    println(check_key_a('a'));
-
-    mem test_t* a = &__heap_base;
-    i32 x = 5;
-    x++;
-    ++x;
-
-    a->c->b = 120;
-
-    //puts("(*(*a).c).b: ");
-    //println(++(*(*a).c).b);
-
-    a->d = (i32*)(&__heap_base + 64);
-    a->d[0] = 16;
-    a->d[1] = 64;
-
-    i32* z = (i32*)(&__heap_base + 16);
-    *z = 10;
-    *(z + 1) = 540;
-    puts("yoyoyo: ");
-    println(++(*++z));
-    //println(--*z);
-    println((*z)++);
-    println(*(z--));
-    puts("check here: ");
-    println((*(a->d++))++);
-    println(*(a->d - 1));
-    println((*(z + 1))++);
-    println(z[1]++);
-    println(z[1]);
-    // (*(z + 1))++ => (*(z + 1)); (*(z + 1)) = (*(z + 1)) + 1
-    (*(z + 1))++;
-    //println((*(z + 1))++);
-    //println(*--z);
-
-    i32 y = x++;
-    puts("y: ");
-    //println(--y);
-    //println(++y);
-    puts("x: ");
-    println(x);
-
-    a->b = 50;
-    a->test();
+    i8* x = "\x0F\x4F'";
+    i8* y = "\x0F\x4F'";
+    puti(x[0]);
+    putc(x[2]);
+    putc('\n');
 }

@@ -49,14 +49,14 @@ Currently REPL requires a full fledged main function with every instruction, so 
 To run the compiler on a source file, use the following command (where <source_file> is a path to the file ending with .yc extension):
 
 ```bash
-./build/app <source_file>
+./build/app <path_to_source_file>
 ```
 
 This will create a .wat and .wasm files in the same directory as source file on successful compilation.
 
 ## Running snake example
 
-To run snake example, first you need to compile the `snake.yc` file using the command above, then install an `http-server` node package **globally** and run the following command:
+Snake example is contained in the *examples/snake* directory. To run it, first you need to compile the `snake.yc` file using the command above, then install an `http-server` node package **globally** and run the following command in the *examples/snake* directory:
 
 ```bash
 http-server -c-1 .
@@ -117,3 +117,8 @@ fun main {
 - [WebAssembly](https://webassembly.org/) - The compilation target of yC, a low-level binary format for the web.
 - [WebAssembly MDN Documentation](https://developer.mozilla.org/en-US/docs/WebAssembly) - A great resource for learning about WebAssembly and its features.
 - [WebAssembly Specification](https://webassembly.github.io/spec/core/index.html) - Official WebAssembly specification.
+
+## Images
+
+[Snake example 0](examples/snake/screenshot0.png)
+[Snake example 1](examples/snake/screenshot1.png)

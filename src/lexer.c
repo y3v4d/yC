@@ -1,4 +1,5 @@
 #include "lexer.h"
+#include <ctype.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -103,17 +104,45 @@ static token_t token_number() {
     return token_create(TOKEN_NUMBER);
 }
 
-static token_t token_character() {
-    if (peek() == '\\') {
-        advance(); // consume the '\'
-        if (peek() == 'n' || peek() == 't' || peek() == '\\' ||
-            peek() == '\'') {
-            advance(); // consume the escape character
+static bool consume_character() {
+    if (is_at_end()) {
+        return false;
+    }
+
+    if (peek() == '\n') {
+        lexer.line++;
+        advance();
+    } else if (peek() == '\\') {
+        advance();
+
+        if (peek() == 'n' || peek() == 't' || peek() == 'r' || peek() == '\\' ||
+            peek() == '\'' || peek() == '"') {
+            advance();
+        } else if (peek() == 'x') {
+            advance();
+            if (isxdigit(peek()) && isxdigit(peek_next())) {
+                advance();
+                advance();
+            } else {
+                return false;
+            }
         } else {
-            return token_create(TOKEN_ERROR); // invalid escape sequence
+            return false;
         }
     } else {
-        advance(); // consume the character
+        advance();
+    }
+
+    return true;
+}
+
+static token_t token_character() {
+    if (!consume_character()) {
+        return token_create(TOKEN_ERROR);
+    }
+
+    if (is_at_end() || peek() != '\'') {
+        return token_create(TOKEN_ERROR);
     }
 
     advance(); // consume the closing '
@@ -122,14 +151,13 @@ static token_t token_character() {
 
 static token_t token_string() {
     while (peek() != '"' && !is_at_end()) {
-        if (peek() == '\n') {
-            lexer.line++;
+        if (!consume_character()) {
+            return token_create(TOKEN_ERROR);
         }
-        advance();
     }
 
     if (is_at_end()) {
-        return token_create(TOKEN_ERROR); // Unterminated string
+        return token_create(TOKEN_ERROR);
     }
 
     advance(); // Consume the closing "
@@ -360,6 +388,8 @@ token_t lexer_token() {
         return token_create(TOKEN_CARET);
     case ':':
         return token_create(TOKEN_COLON);
+    case '%':
+        return token_create(TOKEN_PERCENT);
     default:
         return token_create(TOKEN_ERROR);
     }

@@ -177,6 +177,9 @@ static void print_token_type(tokentype_e type) {
     case TOKEN_MINUS_MINUS:
         printf("TOKEN_MINUS_MINUS");
         break;
+    case TOKEN_PERCENT:
+        printf("TOKEN_PERCENT");
+        break;
     default:
         printf("UNKNOWN_TOKEN");
         break;

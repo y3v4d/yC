@@ -2,6 +2,7 @@
 #include "debug.h"
 #include "lexer.h"
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -951,6 +952,17 @@ static void iwrite_div(type_e type) {
     }
 }
 
+static void iwrite_mod(type_e type) {
+    write_type(type);
+
+    if (is_type(type, TYPE_I32) || is_type(type, TYPE_I64) ||
+        is_type(type, TYPE_I8) || is_type(type, TYPE_I16)) {
+        write_string(".rem_s\n");
+    } else {
+        error("Unsupported type for modulus.");
+    }
+}
+
 static void iwrite_negate() { write_string("i32.eqz\n"); }
 
 static void iwrite_call(token_t name) {
@@ -1240,7 +1252,7 @@ static bool write_convert(type_e from, type_e to) {
     return true;
 }
 
-static void write_default_memory() { write_string("(memory $0 1)\n"); }
+static void write_default_memory() { write_string("(memory $0 16)\n"); }
 
 static void write_address_sym(sym_t *sym, int offset) {
     if (is_wasm_local(sym)) {
@@ -1533,18 +1545,13 @@ static void number() {
             }
         }
     } else {
-        v = atoll(parser.previous.start);
+        v = atoll(is_negative ? parser.previous.start + 1
+                              : parser.previous.start);
     }
 
     v *= (is_negative ? -1 : 1);
 
-    if (v >= INT8_MIN && v <= INT8_MAX) {
-        vresult->ctype = TYPE_I8;
-        vresult->as.c.i8 = v;
-    } else if (v >= INT16_MIN && v <= INT16_MAX) {
-        vresult->ctype = TYPE_I16;
-        vresult->as.c.i16 = v;
-    } else if (v >= INT32_MIN && v <= INT32_MAX) {
+    if (v >= INT32_MIN && v <= INT32_MAX) {
         vresult->ctype = TYPE_I32;
         vresult->as.c.i32 = v;
     } else {
@@ -1635,6 +1642,9 @@ static bool convert_to_const(stackv_t *s) {
     case TOKEN_CARET:                                                          \
         r.f = a.f ^ b.f;                                                       \
         break;                                                                 \
+    case TOKEN_PERCENT:                                                        \
+        r.f = a.f % b.f;                                                       \
+        break;                                                                 \
     default:                                                                   \
         error("Expected a bitwise operator.");                                 \
     }
@@ -1688,6 +1698,9 @@ static void bitwise(stackv_t *a, stackv_t *b, tokentype_e op_type) {
             break;
         case TOKEN_CARET:
             iwrite_xor(target_type);
+            break;
+        case TOKEN_PERCENT:
+            iwrite_mod(target_type);
             break;
         default:
             error("Expected a bitwise operator.");
@@ -1870,7 +1883,7 @@ static void binary() {
     pop_vstack();
 
     if (op_type == TOKEN_AMPERSAND || op_type == TOKEN_BAR ||
-        op_type == TOKEN_CARET) {
+        op_type == TOKEN_CARET || op_type == TOKEN_PERCENT) {
         bitwise(a, b, op_type);
     } else {
         arithmethic(a, b, op_type);
@@ -2273,6 +2286,17 @@ static void character() {
         case '\"':
             c = '\"';
             break;
+        case 'x': {
+            if (parser.previous.length < 5) {
+                error("Invalid hex escape sequence.");
+                return;
+            }
+
+            char hex[3] = {parser.previous.start[3], parser.previous.start[4],
+                           '\0'};
+            c = (char)strtol(hex, NULL, 16);
+            break;
+        }
         default:
             error("Unknown escape sequence.");
             return;
@@ -2282,6 +2306,61 @@ static void character() {
     vresult->as.c.i8 = c;
 }
 
+static char *convert_to_data(const char *buffer, int length, int *out_length) {
+    char *data = malloc(length + 1);
+    int size = 0;
+
+    *out_length = 0;
+
+    for (int i = 0; i < length; i++) {
+        char c = buffer[i];
+        if (c == '\\' && i + 1 < length) {
+            char next = buffer[i + 1];
+            if (next == 'x') {
+                data[size++] = '\\';
+
+                if (i + 3 < length) {
+                    data[size++] = buffer[i + 2];
+                    data[size++] = buffer[i + 3];
+                    i += 3;
+                } else {
+                    error("Invalid hex escape sequence.");
+                    free(data);
+                    return NULL;
+                }
+            } else if (next == 'n' || next == 't' || next == 'r' ||
+                       next == '\\' || next == '\'' || next == '\"') {
+                data[size++] = '\\';
+                data[size++] = next;
+                i++;
+            } else {
+                error("Unknown escape sequence.");
+                free(data);
+                return NULL;
+            }
+        } else if (c == '\n') {
+            data[size++] = '\\';
+            data[size++] = 'n';
+        } else if (c == '\t') {
+            data[size++] = '\\';
+            data[size++] = 't';
+        } else if (c == '\r') {
+            data[size++] = '\\';
+            data[size++] = 'r';
+        } else {
+            if (c == '\'' || c == '\"') {
+                data[size++] = '\\';
+            }
+            data[size++] = c;
+        }
+
+        *out_length += 1;
+    }
+
+    data[size] = '\0';
+    return data;
+}
+
 static void string() {
     stackv_t *vresult = push_vstack();
     vresult->type = VTYPE_CONST;
@@ -2289,12 +2368,19 @@ static void string() {
     vresult->offset = 0;
 
     const_t *string_const = &compiler.consts[compiler.const_count++];
+    char *data =
+        convert_to_data(parser.previous.start + 1, parser.previous.length - 2,
+                        &string_const->size);
+
+    if (data == NULL) {
+        error("Failed to convert string literal.");
+        return;
+    }
 
     string_const->type = TYPE_I8 | TYPE_POINTER_FLAG;
     string_const->ctype = CTYPE_STRING;
     string_const->offset = compiler.data_offset;
-    string_const->size = parser.previous.length - 2;
-    string_const->as.string = parser.previous.start + 1;
+    string_const->as.string = data;
 
     vresult->as.c.i32 = 16384 + compiler.data_offset;
     compiler.data_offset += string_const->size + 1;
@@ -2600,7 +2686,7 @@ parserule_t rules[] = {
     [TOKEN_SLASH] = {NULL, binary, PREC_FACTOR},
     [TOKEN_IDENTIFIER] = {identifier, NULL, PREC_NONE},
     [TOKEN_SELF] = {identifier, NULL, PREC_NONE},
-    [TOKEN_AMPERSAND] = {address, bitwise, PREC_BITWISE},
+    [TOKEN_AMPERSAND] = {address, binary, PREC_BITWISE},
     [TOKEN_I32] = {NULL, NULL, PREC_NONE},
     [TOKEN_I64] = {NULL, NULL, PREC_NONE},
     [TOKEN_F32] = {NULL, NULL, PREC_NONE},
@@ -2635,8 +2721,9 @@ parserule_t rules[] = {
     [TOKEN_LESS_EQUAL] = {NULL, equality, PREC_COMPARISON},
     [TOKEN_AND] = {NULL, and, PREC_AND},
     [TOKEN_OR] = {NULL, or, PREC_AND},
-    [TOKEN_BAR] = {NULL, bitwise, PREC_BITWISE},
-    [TOKEN_CARET] = {NULL, bitwise, PREC_BITWISE},
+    [TOKEN_BAR] = {NULL, binary, PREC_BITWISE},
+    [TOKEN_CARET] = {NULL, binary, PREC_BITWISE},
+    [TOKEN_PERCENT] = {NULL, binary, PREC_FACTOR},
 };
 
 static parserule_t *get_rule(tokentype_e type) { return &rules[type]; }
@@ -3430,20 +3517,11 @@ static void module() {
             }
         } else if (const_value->ctype == CTYPE_STRING) {
             const char *str = const_value->as.string;
-            for (int j = 0; j < const_value->size; j++) {
-                char c = str[j];
-                if (c == '"' || c == '\\') {
-                    write_string((char[]){c, '\0'});
-                } else if (c >= 32 && c <= 126) {
-                    write_string((char[]){c, '\0'});
-                } else {
-                    snprintf(buffer, sizeof(buffer), "\\%02x",
-                             (unsigned char)c);
-                    write_string(buffer);
-                }
-            }
 
+            write_string(str);
             write_string("\\00");
+
+            free((void *)str);
         } else if (const_value->ctype != CTYPE_CONST) {
             error("Unsupported constant type for data segment creation.");
             continue;
