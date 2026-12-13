@@ -1363,6 +1363,11 @@ static void load_vstack(stackv_t *stackv) {
             write_address_sym(stackv->as.sym, stackv->offset);
             write_load_sym(stackv->as.sym, stackv->ctype);
         } else if (isv_const(stackv->type)) {
+            if (!isv_field(stackv->type)) {
+                error("Cannot load lvalue const that isn't a field.");
+                return;
+            }
+
             write_i32_const(stackv->as.c.i32 + stackv->offset);
             iwrite_load(stackv->ctype);
         } else if (isv_stack(stackv->type)) {
@@ -1585,6 +1590,12 @@ static bool convert_to_const(stackv_t *s) {
     }
 
     if (isv_const(s->type)) {
+        if (isv_field(s->type)) {
+            s->type = VTYPE_CONST;
+            s->as.c.i32 += s->offset;
+            s->offset = 0;
+        }
+
         return true;
     }
 
@@ -1649,6 +1660,8 @@ static bool convert_to_const(stackv_t *s) {
         error("Expected a bitwise operator.");                                 \
     }
 
+// const checks are enough here because vstacks are supposed to be materialized
+// so they can only be either const or stack
 static void bitwise(stackv_t *a, stackv_t *b, tokentype_e op_type) {
     if (!is_int_type(a->ctype) || !is_int_type(b->ctype)) {
         error("Bitwise operator requires integer types.");
@@ -1714,6 +1727,8 @@ static void bitwise(stackv_t *a, stackv_t *b, tokentype_e op_type) {
     }
 }
 
+// const checks are enough here because vstacks are supposed to be materialized
+// so they can only be either const or stack
 static void arithmethic(stackv_t *a, stackv_t *b, tokentype_e op_type) {
     if (!is_numeric_type(a->ctype) || !is_numeric_type(b->ctype)) {
         error("Binary operator requires numeric types.");
@@ -1756,6 +1771,11 @@ static void arithmethic(stackv_t *a, stackv_t *b, tokentype_e op_type) {
         } else {
             if (isv_const(b->type)) {
                 b->as.c = cast_const(b->as.c, b->ctype, TYPE_I32);
+            } else {
+                if (!write_convert(b->ctype, TYPE_I32)) {
+                    error("Cannot convert pointer arithmetic operand to i32.");
+                    return;
+                }
             }
 
             int size = get_type_size(a->ctype & ~TYPE_POINTER_FLAG);
@@ -1917,9 +1937,11 @@ static void unary() {
         iwrite_mul(vtop->ctype);
         break;
     case TOKEN_BANG:
-        if (!is_type(vtop->ctype, TYPE_BOOL) && isv_const(vtop->type)) {
-            vtop->as.c = cast_const(vtop->as.c, vtop->ctype, TYPE_BOOL);
-            vtop->ctype = TYPE_BOOL;
+        if (!is_type(vtop->ctype, TYPE_BOOL)) {
+            if (isv_const(vtop->type) && !isv_field(vtop->type)) {
+                vtop->as.c = cast_const(vtop->as.c, vtop->ctype, TYPE_BOOL);
+                vtop->ctype = TYPE_BOOL;
+            }
         }
 
         load_vstack(NULL);
@@ -1957,7 +1979,7 @@ static void group() {
         expression(PREC_UNARY);
 
         stackv_t *vtop = top_vstack();
-        if (isv_const(vtop->type)) {
+        if (isv_const(vtop->type) && !isv_field(vtop->type)) {
             vtop->as.c = cast_const(vtop->as.c, vtop->ctype, type);
         } else {
             load_vstack(NULL);
@@ -2254,6 +2276,95 @@ static void assignment() {
 
         vvalue->ctype = vtarget->ctype;
     }
+
+    store_vstack(vtarget);
+    pop_vstack();
+}
+
+static void convert_token_assignment_to_binary(tokentype_e *token) {
+    switch (*token) {
+    case TOKEN_PLUS_EQUAL:
+        *token = TOKEN_PLUS;
+        break;
+    case TOKEN_MINUS_EQUAL:
+        *token = TOKEN_MINUS;
+        break;
+    case TOKEN_STAR_EQUAL:
+        *token = TOKEN_STAR;
+        break;
+    case TOKEN_SLASH_EQUAL:
+        *token = TOKEN_SLASH;
+        break;
+    case TOKEN_AMPERSAND_EQUAL:
+        *token = TOKEN_AMPERSAND;
+        break;
+    case TOKEN_BAR_EQUAL:
+        *token = TOKEN_BAR;
+        break;
+    case TOKEN_CARET_EQUAL:
+        *token = TOKEN_CARET;
+        break;
+    case TOKEN_PERCENT_EQUAL:
+        *token = TOKEN_PERCENT;
+        break;
+    default:
+        error("Invalid assignment binary token");
+        break;
+    }
+}
+
+static void assignment_binary() {
+    tokentype_e op_type = parser.previous.type;
+
+    stackv_t *vtarget = top_vstack();
+    if (!isv_lvalue(vtarget->type)) {
+        error("Invalid assignment target.");
+        return;
+    }
+
+    bool use_temp = isv_stack(vtarget->type);
+
+    if (!use_temp) {
+        dup_vstack();
+    }
+
+    vtarget->type &= ~VTYPE_LVALUE;
+    load_vstack(vtarget);
+
+    if (use_temp) {
+        sym_t *temp = get_temp(TYPE_I32);
+        iwrite_local_tee(temp - compiler.frame_ptr);
+        iwrite_local_get(temp - compiler.frame_ptr);
+        iwrite_load(vtarget->ctype);
+    } else {
+        load_vstack(NULL);
+        pop_vstack();
+    }
+
+    expression(PREC_ASSIGNMENT);
+
+    stackv_t *vvalue = top_vstack();
+    if (vvalue->ctype != vtarget->ctype && !is_pointer(vtarget->ctype)) {
+        if (isv_const(vvalue->type) && !isv_field(vvalue->type)) {
+            vvalue->as.c =
+                cast_const(vvalue->as.c, vvalue->ctype, vtarget->ctype);
+            vvalue->ctype = vtarget->ctype;
+        }
+    }
+
+    load_vstack(NULL);
+    pop_vstack();
+
+    convert_token_assignment_to_binary(&op_type);
+
+    if (op_type == TOKEN_AMPERSAND || op_type == TOKEN_BAR ||
+        op_type == TOKEN_CARET || op_type == TOKEN_PERCENT) {
+        bitwise(vtarget, vvalue, op_type);
+    } else {
+        arithmethic(vtarget, vvalue, op_type);
+    }
+
+    pop_vstack();
 
     store_vstack(vtarget);
     pop_vstack();
@@ -2724,6 +2835,14 @@ parserule_t rules[] = {
     [TOKEN_BAR] = {NULL, binary, PREC_BITWISE},
     [TOKEN_CARET] = {NULL, binary, PREC_BITWISE},
     [TOKEN_PERCENT] = {NULL, binary, PREC_FACTOR},
+    [TOKEN_PLUS_EQUAL] = {NULL, assignment_binary, PREC_ASSIGNMENT},
+    [TOKEN_MINUS_EQUAL] = {NULL, assignment_binary, PREC_ASSIGNMENT},
+    [TOKEN_STAR_EQUAL] = {NULL, assignment_binary, PREC_ASSIGNMENT},
+    [TOKEN_SLASH_EQUAL] = {NULL, assignment_binary, PREC_ASSIGNMENT},
+    [TOKEN_AMPERSAND_EQUAL] = {NULL, assignment_binary, PREC_ASSIGNMENT},
+    [TOKEN_BAR_EQUAL] = {NULL, assignment_binary, PREC_ASSIGNMENT},
+    [TOKEN_CARET_EQUAL] = {NULL, assignment_binary, PREC_ASSIGNMENT},
+    [TOKEN_PERCENT_EQUAL] = {NULL, assignment_binary, PREC_ASSIGNMENT},
 };
 
 static parserule_t *get_rule(tokentype_e type) { return &rules[type]; }

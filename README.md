@@ -1,14 +1,14 @@
 # yC - C-like toy language
 
 yC is a toy programming language, similar to C. It features static typing, functions, structs, pointers and flow control. It's primary compilation target is WebAssembly (through WebAssembly text format), but in the future I'm planning to add support for other native architectures.
-Both parser and lexer are hand-written, and the compiler is written in C (not self-hosted yet). The language is still in early development, so expect bugs and missing features.
+Both parser and lexer are hand-written, and the compiler is written in C (not self-hosted yet). The language is still in early development, so expect bugs, missing features and often changing syntax.
 
 ## Features
 
 A (bit bigger) list of features that yC currently supports:
 
 - **Hand-written Lexer** - tokenizes the input source code
-- **Hand-written Parser** - Pratt-parser that generates the WAT output directly (without an AST) in a single pass. In some cases temporary in-memory buffers are utilized if it's impossible to generate the code directly due to specific WASM rules (like necessity to declare all locals at the start of the function etc.). 
+- **Hand-written Parser** - Pratt-parser that generates the WAT output directly (without an AST intermidiate) in a single pass. In some cases temporary in-memory buffers are utilized if it's impossible to generate the code directly due to specific WASM rules (like necessity to declare all locals at the start of the function etc.). 
 - **Static typing** - yC is a statically typed language, meaning that types are checked at compile time. Current primitive types are: i8, i16, i32, i64, f32, f64, bool, void (only as a return type for functions), char. Language also supports user-defined types (struct) and pointers, as well as implicit and explicit type casting.
 - **Functions** - can be defined and called with parameters
 - **Pointers** - variables that store the memory address of another variable. To declare a pointer, use the `*` symbol before the variable name. To dereference a pointer, use the `*` symbol before the pointer variable name. To get the address of a variable, use the `&` symbol before the variable name. There is also support for `->` operator which is a shortcut for dereferncing a struct pointer and accessing it's field at the same time (ex. `obj->a` is the same as `(*obj).a`).
@@ -88,7 +88,7 @@ fun main {
     p.y = 20;
 
     if(is_valid) {
-        p.x = p.y++;
+        p.x -= p.y++;
     } else {
         p.x = 15;
     }
@@ -104,7 +104,6 @@ fun main {
 - Add support for function pointers
 - Add support for constructors/destructors for structs (C++ like)
 - Add support for file includes and function exports
-- Add support for +=, -=, *=, /=, etc...
 - Add unit tests for the compiler
 - Refactor compilation process to output wasm binary directly
 - Add a standard library
@@ -114,7 +113,7 @@ fun main {
 
 - [Crafting Interpreters](https://craftinginterpreters.com) - A great book on building your first programming language, teaches all the basic and advanced concepts of programming languages and compilers. Nearly the entire core of the parser implementation is inspiried from this book alone.
 - [TinyCC](https://bellard.org/tcc/tcc-doc.html) - A small C compiler, used as a reference for the yC language syntax and semantics.
-- [WebAssembly](https://webassembly.org/) - The compilation target of yC, a low-level binary format for the web.
+- [WebAssembly](https://webassembly.org/) - The compilation target of yC, a binary format for the web.
 - [WebAssembly MDN Documentation](https://developer.mozilla.org/en-US/docs/WebAssembly) - A great resource for learning about WebAssembly and its features.
 - [WebAssembly Specification](https://webassembly.github.io/spec/core/index.html) - Official WebAssembly specification.
 

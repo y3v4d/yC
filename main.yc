@@ -4,10 +4,23 @@ import "core" {
     fun<(i8*)> puts;
 }
 
+struct test_t {
+    i32 a;
+    f32* b;
+}
+
+i32* g = (i32*)5;
+
 fun main {
-    i8* x = "\x0F\x4F'";
-    i8* y = "\x0F\x4F'";
-    puti(x[0]);
-    putc(x[2]);
-    putc('\n');
+    mem f32 x = 5.0;
+    mem i32 z = 10;
+
+    mem test_t* str = (test_t*)0;
+
+    str->b[0] -= (i32)(&((test_t*)(i32)20.9)->b + 5);
+
+    g += 32;
+
+    //z += x; // z = z + 5;
+    //puti(z);
 }

@@ -268,6 +268,9 @@ token_t lexer_token() {
         if (peek() == '+') {
             advance();
             return token_create(TOKEN_PLUS_PLUS);
+        } else if (peek() == '=') {
+            advance();
+            return token_create(TOKEN_PLUS_EQUAL);
         }
 
         return token_create(TOKEN_PLUS);
@@ -280,12 +283,25 @@ token_t lexer_token() {
         } else if (peek() == '-') {
             advance();
             return token_create(TOKEN_MINUS_MINUS);
+        } else if (peek() == '=') {
+            advance();
+            return token_create(TOKEN_MINUS_EQUAL);
         }
 
         return token_create(TOKEN_MINUS);
     case '*':
+        if (peek() == '=') {
+            advance();
+            return token_create(TOKEN_STAR_EQUAL);
+        }
+
         return token_create(TOKEN_STAR);
     case '/': {
+        if (peek() == '=') {
+            advance();
+            return token_create(TOKEN_SLASH_EQUAL);
+        }
+
         if (peek() == '/') {
             while (peek() != '\n' && !is_at_end()) {
                 advance();
@@ -324,7 +340,7 @@ token_t lexer_token() {
     case ')':
         return token_create(TOKEN_RIGHT_PAREN);
     case '=':
-        if (*lexer.current == '=') {
+        if (peek() == '=') {
             advance();
             return token_create(TOKEN_EQUAL_EQUAL);
         } else {
@@ -339,7 +355,10 @@ token_t lexer_token() {
     case ',':
         return token_create(TOKEN_COMMA);
     case '&': {
-        if (*lexer.current == '&') {
+        if (peek() == '=') {
+            advance();
+            return token_create(TOKEN_AMPERSAND_EQUAL);
+        } else if (peek() == '&') {
             advance();
             return token_create(TOKEN_AND);
         } else {
@@ -353,7 +372,7 @@ token_t lexer_token() {
     case ']':
         return token_create(TOKEN_RBRACKET);
     case '!':
-        if (*lexer.current == '=') {
+        if (peek() == '=') {
             advance();
             return token_create(TOKEN_BANG_EQUAL);
         } else {
@@ -378,17 +397,30 @@ token_t lexer_token() {
             return token_create(TOKEN_LESS);
         }
     case '|':
-        if (peek() == '|') {
+        if (peek() == '=') {
+            advance();
+            return token_create(TOKEN_BAR_EQUAL);
+        } else if (peek() == '|') {
             advance();
             return token_create(TOKEN_OR);
         } else {
             return token_create(TOKEN_BAR);
         }
     case '^':
+        if (peek() == '=') {
+            advance();
+            return token_create(TOKEN_CARET_EQUAL);
+        }
+
         return token_create(TOKEN_CARET);
     case ':':
         return token_create(TOKEN_COLON);
     case '%':
+        if (peek() == '=') {
+            advance();
+            return token_create(TOKEN_PERCENT_EQUAL);
+        }
+
         return token_create(TOKEN_PERCENT);
     default:
         return token_create(TOKEN_ERROR);
