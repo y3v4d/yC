@@ -76,6 +76,46 @@
             const wasm = await fetch("snake.wasm");
             const buffer = await wasm.arrayBuffer();
 
+            const read_string = (offset) => {
+                let length = 0;
+                const bytes = new Uint8Array(instance.exports.memory.buffer, offset);
+                for (; ;) {
+                    if (bytes[length] === 0) {
+                        break;
+                    }
+
+                    length++;
+                }
+
+                const bytesToDecode = bytes.slice(0, length);
+                return new TextDecoder("utf-8").decode(bytesToDecode);
+            }
+
+            const load_image = async (path, w, h) => {
+                return new Promise((resolve, reject) => {
+                    const img = new Image(w, h);
+
+                    img.onload = () => {
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w;
+                        canvas.height = h;
+                        canvas.style.imageRendering = 'pixelated';
+
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0);
+
+                        var pixels = ctx.getImageData(0, 0, w, h);
+                        resolve(new Uint8Array(pixels.data));
+                    }
+
+                    img.onerror = (error) => {
+                        reject(error);
+                    }
+
+                    img.src = path;
+                });
+            }
+
             const { instance } = await WebAssembly.instantiate(buffer, {
                 core: {
                     print: (arg) => {
@@ -113,7 +153,14 @@
                         }
 
                         return keyState[code];
-                    }
+                    },
+                    load_img: new WebAssembly.Suspending(async (dest, img_w, img_h, img_name_ptr) => {
+                        const imgName = read_string(img_name_ptr);
+                        const pixels = await load_image(imgName, img_w, img_h);
+
+                        const destBuffer = new Uint8Array(instance.exports.memory.buffer, dest);
+                        destBuffer.set(pixels);
+                    })
                 }
             });
 
@@ -146,7 +193,7 @@
                 requestAnimationFrame(loop);
             };
 
-            instance.exports.main();
+            await WebAssembly.promising(instance.exports.main)();
 
             const framebuffer = instance.exports.get_framebuffer();
             const imageData = new ImageData(new Uint8ClampedArray(instance.exports.memory.buffer, framebuffer, width * height * 4), width, height);

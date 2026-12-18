@@ -180,6 +180,12 @@ static void print_token_type(tokentype_e type) {
     case TOKEN_PERCENT:
         printf("TOKEN_PERCENT");
         break;
+    case TOKEN_STR:
+        printf("TOKEN_STR");
+        break;
+    case TOKEN_CONST:
+        printf("TOKEN_CONST");
+        break;
     default:
         printf("UNKNOWN_TOKEN");
         break;

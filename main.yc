@@ -7,19 +7,84 @@ import "core" {
 struct test_t {
     i32 a;
     f32* b;
+
+    i8[5] test;
 }
 
-i32* g = (i32*)5;
+//i32* g = (i32*)5;
+
+/*i32[5 * 5] test;
+i8[] text2 = "Hi!";
+i32[5] text3;
+i8[32] text4;
+
+struct str {
+    i8* ptr;
+    i32 len;
+
+    fun<(i[] arr), str> from {
+
+    }
+}*/
 
 fun main {
-    mem f32 x = 5.0;
+    //test_t test;
+
+    i8[] text5 = "Ao!";
+    i8[] text6 = text5;
+
+    //i32 a = 5;
+    //f32 b = a;
+
+    puti(text5 == text6);
+    puti(&text5);
+
+    /*puti("Hi");
+    putc('\n');
+    putc(text5[0]);*/
+
+    /*i32[5 * 5] arr;
+    arr[0] = 100;
+    *(arr + 0) = 10;
+    arr[1] = 50;
+
+    i32* y = arr;
+
+    test = arr;
+
+    puti(arr.len);
+    putc('\n');
+    puti(sizeof(arr));
+    putc('\n');
+    puti(sizeof(test));
+    putc('\n');
+    puti(&arr);
+    putc('\n');
+    puti(&text);
+    putc('\n');
+    puti(&*(arr + 1));
+    putc('\n');
+
+    //puti(y);
+    putc('\n');
+    puti(arr[0]);
+    putc('\n');
+    puti(arr + 0);
+    putc('\n');
+    puti(&arr[1]);
+    putc('\n');
+    puti(*(arr + 1));
+    putc('\n');
+    puti(sizeof(arr));*/
+
+    /*mem f32 x = 5.0;
     mem i32 z = 10;
 
     mem test_t* str = (test_t*)0;
 
     str->b[0] -= (i32)(&((test_t*)(i32)20.9)->b + 5);
 
-    g += 32;
+    g += 32;*/
 
     //z += x; // z = z + 5;
     //puti(z);

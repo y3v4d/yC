@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,7 @@ typedef struct {
 // frame pointer
 // [8-31] - data (TYPE_STRUCT, TYPE_FUN - index, other - unspecified)
 
-typedef enum {
+typedef enum : long long {
     TYPE_UNKNOWN = 0,
     TYPE_VOID,
     TYPE_BOOL,
@@ -37,12 +38,16 @@ typedef enum {
     TYPE_STRUCT,
     TYPE_FUN,
 
+    TYPE_CONST_FLAG = 0b00100000,
+    TYPE_ARRAY_FLAG = 0b01000000,
     TYPE_POINTER_FLAG = 0b10000000,
 
-    TYPE_BASE_MASK = 0b01111111,
+    TYPE_BASE_MASK = 0b00011111,
     TYPE_DATA_MASK = 0xFFFFFF00,
 
-    TYPE_MAX_VALUE = INT_MAX // 32-bit integer max value
+    TYPE_ARRAY_LEN_MASK = 0xFFFFFFFF00000000,
+
+    TYPE_MAX_VALUE = INT64_MAX // 64-bit integer max value
 } type_e;
 
 typedef enum {
@@ -53,6 +58,11 @@ typedef enum {
     SFLAG_LAZY = 1 << 3
 } symflag_e;
 
+typedef struct {
+    int32_t ptr;
+    int len;
+} slice_t;
+
 typedef union {
     int8_t i8;
     int16_t i16;
@@ -60,6 +70,8 @@ typedef union {
     int64_t i64;
     float f32;
     double f64;
+    void *ptr;
+    slice_t slice;
 } const_u;
 
 typedef struct {
@@ -129,9 +141,8 @@ typedef struct stackv_t {
 typedef enum {
     CTYPE_UNKNOWN = 0,
     CTYPE_CONST = 1 << 0,
-    CTYPE_STRING = 1 << 1,
-    CTYPE_UNINITIALIZED = 1 << 2,
-    CTYPE_LAZY = 1 << 3
+    CTYPE_UNINITIALIZED = 1 << 1,
+    CTYPE_LAZY = 1 << 2
 } consttype_e;
 
 typedef struct {
@@ -139,7 +150,6 @@ typedef struct {
     consttype_e ctype;
 
     int offset;
-    int size;
 
     union {
         const_u c;
@@ -221,7 +231,9 @@ bool last_funtype_named = false;
 
 static parserule_t *get_rule(tokentype_e type);
 static void declaration();
+static void expression(prec_e precedence);
 static void expression_statement();
+static const_u cast_const(const_u self, type_e from, type_e to);
 
 static void compiler_init() {
     compiler.frame_ptr = compiler.syms;
@@ -385,10 +397,23 @@ static bool is_type(type_e type, type_e check) {
     return (type & TYPE_BASE_MASK) == check;
 }
 
+static int get_type_data(type_e type) { return (type & TYPE_DATA_MASK) >> 8; }
+static int get_array_len(type_e type) {
+    return (long long)(type & TYPE_ARRAY_LEN_MASK) >> 32;
+}
+
 static bool is_pointer(type_e type) { return (type & TYPE_POINTER_FLAG); }
+static bool is_const(type_e type) { return (type & TYPE_CONST_FLAG); }
+static bool is_array(type_e type) {
+    return (type & TYPE_ARRAY_FLAG) && get_array_len(type) > 0;
+}
+static bool is_slice(type_e type) {
+    return (type & TYPE_ARRAY_FLAG) && get_array_len(type) == 0;
+}
 
 static bool is_struct(type_e type) {
-    return is_type(type, TYPE_STRUCT) && !is_pointer(type);
+    return is_type(type, TYPE_STRUCT) && !is_pointer(type) && !is_array(type) &&
+           !is_slice(type);
 }
 
 static bool is_wasm_local(sym_t *sym) {
@@ -404,11 +429,19 @@ static bool isv_stack(stackvtype_e type) { return (type & VTYPE_STACK); }
 static bool isv_lvalue(stackvtype_e type) { return (type & VTYPE_LVALUE); }
 static bool isv_field(stackvtype_e type) { return (type & VTYPE_FIELD); }
 
-static int get_type_data(type_e type) { return (type & TYPE_DATA_MASK) >> 8; }
-
 static int get_type_size(type_e type) {
+    if (is_array(type)) {
+        int array_len = get_array_len(type);
+        return array_len *
+               get_type_size(type & ~(TYPE_ARRAY_FLAG | TYPE_POINTER_FLAG));
+    }
+
     if (is_pointer(type)) {
         return 4;
+    }
+
+    if (is_slice(type)) {
+        return 8; // i32 ptr + len
     }
 
     switch (type & TYPE_BASE_MASK) {
@@ -439,7 +472,98 @@ static int get_type_size(type_e type) {
     }
 }
 
+static type_e lower_slice_type(type_e type) {
+    if (!is_slice(type)) {
+        return type;
+    }
+
+    return (type & ~(TYPE_ARRAY_FLAG)) | TYPE_POINTER_FLAG;
+}
+
+static bool is_int_type(type_e type) {
+    return type == TYPE_I8 || type == TYPE_I16 || type == TYPE_I32 ||
+           type == TYPE_I64;
+}
+
+static bool is_float_type(type_e type) {
+    return type == TYPE_F32 || type == TYPE_F64;
+}
+
+static bool is_numeric_type(type_e type) {
+    return is_int_type(type) || is_float_type(type) || is_pointer(type);
+}
+
+static void pop_vstack() {
+    if (compiler.stack_count == 0) {
+        error("Stack underflow.");
+        return;
+    }
+
+    compiler.stack_count--;
+}
+
+static stackv_t *top_vstack() {
+    if (compiler.stack_count == 0) {
+        error("Stack underflow.");
+        return NULL;
+    }
+
+    return &compiler.stack[compiler.stack_count - 1];
+}
+
+static stackv_t *push_vstack() {
+    if (compiler.stack_count >= 256) {
+        error("Stack overflow.");
+        return NULL;
+    }
+
+    return &compiler.stack[compiler.stack_count++];
+}
+
+static void dup_vstack() {
+    if (compiler.stack_count == 0) {
+        error("Stack underflow.");
+        return;
+    }
+
+    stackv_t *top_stackv = top_vstack();
+    stackv_t *dup_stackv = push_vstack();
+
+    *dup_stackv = *top_stackv;
+}
+
+static bool convert_to_const(stackv_t *s) {
+    if (isv_stack(s->type) || isv_lvalue(s->type)) {
+        return false;
+    }
+
+    if (isv_const(s->type)) {
+        if (isv_field(s->type)) {
+            s->type = VTYPE_CONST;
+            s->as.c.i32 += s->offset;
+            s->offset = 0;
+        }
+
+        return true;
+    }
+
+    if (isv_sym(s->type) && iss_absolute(s->as.sym) && !iss_lazy(s->as.sym)) {
+        s->type = VTYPE_CONST;
+        s->as.c.i32 = s->as.sym->payload + s->offset;
+        s->offset = 0;
+
+        return true;
+    }
+
+    return false;
+}
+
 static type_e match_type() {
+    bool is_const = false;
+    if (match(TOKEN_CONST)) {
+        is_const = true;
+    }
+
     token_t current = parser.current;
     bool matched_primitive = false;
 
@@ -476,9 +600,50 @@ static type_e match_type() {
     advance();
 
     bool is_pointer_type = match(TOKEN_STAR);
-    return matched_primitive ? token_to_type(current.type, is_pointer_type)
-                             : create_type(TYPE_STRUCT, is_pointer_type,
-                                           structdef - compiler.structdefs);
+    type_e type = matched_primitive
+                      ? token_to_type(current.type, is_pointer_type)
+                      : create_type(TYPE_STRUCT, is_pointer_type,
+                                    structdef - compiler.structdefs);
+
+    if (is_const) {
+        type |= TYPE_CONST_FLAG;
+    }
+
+    if (match(TOKEN_LBRACKET)) {
+        type |= TYPE_ARRAY_FLAG;
+
+        if (!check(TOKEN_RBRACKET)) {
+            type |= TYPE_POINTER_FLAG;
+
+            expression(PREC_ASSIGNMENT);
+
+            stackv_t *vtop = top_vstack();
+            pop_vstack();
+
+            if (isv_lvalue(vtop->type)) {
+                error("Cannot use lvalue for array size.");
+                return TYPE_UNKNOWN;
+            }
+
+            if (!convert_to_const(vtop)) {
+                error("Array size must be a constant "
+                      "expression.");
+                return TYPE_UNKNOWN;
+            }
+
+            if (!is_int_type(vtop->ctype)) {
+                error("Array size must be an integer.");
+                return TYPE_UNKNOWN;
+            }
+
+            int size = cast_const(vtop->as.c, vtop->ctype, TYPE_I32).i32;
+            type |= (long long)(size & 0xFFFFFFFF) << 32;
+        }
+
+        consume(TOKEN_RBRACKET, "Expected ']'.");
+    }
+
+    return type;
 }
 
 static funtype_t *parse_funtype(structdef_t *base) {
@@ -581,7 +746,61 @@ static void print_const(type_e type, const_u c) {
 static const_u cast_const(const_u self, type_e from, type_e to) {
     const_u result = {0};
 
-    if (is_pointer(to) && is_pointer(from)) {
+    if (is_slice(to) && is_slice(from)) {
+        result.slice = self.slice;
+    } else if (is_slice(to)) {
+        if (is_array(from)) {
+            result.slice =
+                (slice_t){.ptr = self.i32,
+                          .len = get_type_size(from) /
+                                 get_type_size(from & ~(TYPE_POINTER_FLAG |
+                                                        TYPE_ARRAY_FLAG))};
+        } else {
+            error("Cannot cast non-array type to a slice type.");
+        }
+    } else if (is_slice(from)) {
+        if (is_array(to)) {
+            error("Cannot cast slice type to an array type.");
+        } else if (is_pointer(to) || is_type(to, TYPE_I32)) {
+            result.i32 = self.slice.ptr;
+        } else if (is_type(to, TYPE_I64)) {
+            result.i64 = self.slice.ptr;
+        } else if (is_type(to, TYPE_I8)) {
+            result.i8 = self.slice.ptr;
+        } else if (is_type(to, TYPE_I16)) {
+            result.i16 = self.slice.ptr;
+        } else if (is_type(to, TYPE_BOOL)) {
+            result.i8 = self.slice.ptr != 0 && self.slice.len != 0;
+        } else if (is_type(to, TYPE_F32)) {
+            error("Cannot cast from pointer to f32.");
+        } else if (is_type(to, TYPE_F64)) {
+            error("Cannot cast from pointer to f64.");
+        } else {
+            error("Unsupported type for cast_const.");
+        }
+    } else if (is_array(to) && is_array(from)) {
+        error("Cannot cast between array types.");
+    } else if (is_array(to)) {
+        error("Cannot cast non-array type to array type.");
+    } else if (is_array(from)) {
+        if (is_pointer(to) || is_type(to, TYPE_I32)) {
+            result.i32 = self.i32;
+        } else if (is_type(to, TYPE_I64)) {
+            result.i64 = self.i32;
+        } else if (is_type(to, TYPE_I8)) {
+            result.i8 = self.i32;
+        } else if (is_type(to, TYPE_I16)) {
+            result.i16 = self.i32;
+        } else if (is_type(to, TYPE_BOOL)) {
+            result.i8 = self.i32 != 0;
+        } else if (is_type(to, TYPE_F32)) {
+            error("Cannot cast from pointer to f32.");
+        } else if (is_type(to, TYPE_F64)) {
+            error("Cannot cast from pointer to f64.");
+        } else {
+            error("Unsupported type for cast_const.");
+        }
+    } else if (is_pointer(to) && is_pointer(from)) {
         result.i32 = self.i32;
     } else if (is_pointer(to)) {
         if (is_type(from, TYPE_I32)) {
@@ -754,6 +973,11 @@ static void write_string_length(const char *data, int length) {
 }
 
 static void write_type(type_e type) {
+    if (is_slice(type)) {
+        write_string("i64");
+        return;
+    }
+
     if (is_pointer(type)) {
         write_string("i32"); // Representing pointers as i32 in WebAssembly
         return;
@@ -798,6 +1022,12 @@ static void write_int(int value) {
     write_string(buffer);
 }
 
+static void write_int64(int64_t value) {
+    char buffer[64];
+    snprintf(buffer, sizeof(buffer), "%lld", value);
+    write_string(buffer);
+}
+
 static void write_long(long value) {
     char buffer[32];
     snprintf(buffer, sizeof(buffer), "%ld", value);
@@ -817,6 +1047,13 @@ static void write_double(double value) {
 }
 
 static void write_const(const_u c, type_e type) {
+    if (is_slice(type)) {
+        int64_t v = ((int64_t)c.slice.len << 32) | c.slice.ptr;
+        write_int64(v);
+
+        return;
+    }
+
     if (is_pointer(type)) {
         write_int(c.i32);
         return;
@@ -854,6 +1091,12 @@ static void write_i32_const(int value) {
     write_string("\n");
 }
 
+static void write_i64_const(int64_t value) {
+    write_string("i64.const ");
+    write_int64(value);
+    write_string("\n");
+}
+
 static void write_fixup(sym_t *sym) {
     write_string("i32.const ");
 
@@ -884,6 +1127,11 @@ static void iwrite_const(type_e type, const_u c) {
 static void iwrite_load(type_e type) {
     if (is_type(type, TYPE_FUN)) {
         error("Cannot load a function variable.");
+        return;
+    }
+
+    if (is_slice(type)) {
+        write_string("i64.load\n");
         return;
     }
 
@@ -1025,12 +1273,6 @@ static void iwrite_return() { write_string("return\n"); }
 
 static void iwrite_drop() { write_string("drop\n"); }
 
-static void iwrite_global_get(token_t name) {
-    write_string("global.get $");
-    write_token(name);
-    write_string("\n");
-}
-
 static void iwrite_local_get(int i) {
     write_string("local.get $");
     write_int(i);
@@ -1052,6 +1294,20 @@ static void iwrite_local_tee(int i) {
 static void iwrite_store(type_e type) {
     if (is_type(type, TYPE_FUN)) {
         error("Cannot store a function variable.");
+        return;
+    }
+
+    if (is_slice(type)) {
+        write_string("i64.store\n");
+        return;
+    }
+
+    if (is_array(type)) {
+        int array_len = get_type_size(type);
+
+        write_i32_const(array_len);
+        write_string("memory.copy\n");
+
         return;
     }
 
@@ -1079,10 +1335,45 @@ static void iwrite_store(type_e type) {
 }
 
 static bool write_convert(type_e from, type_e to) {
-    if (is_pointer(from) && is_pointer(to)) {
+    if (is_array(from) && is_array(to)) {
+        error("Cannot convert between array with different size.");
+        return false;
+    } else if (is_array(to)) {
+        error("Cannot cast non-array type to array type.");
+        return false;
+    } else if (is_array(from)) {
+        if (is_pointer(to) || is_type(to, TYPE_I32)) {
+            // no conversion needed
+        } else if (is_type(to, TYPE_I64)) {
+            write_string("i64.extend_i32_s\n");
+        } else if (is_type(to, TYPE_I8)) {
+            write_string("i32.extend8_s\n");
+        } else if (is_type(to, TYPE_I16)) {
+            write_string("i32.extend16_s\n");
+        } else if (is_type(to, TYPE_F32)) {
+            error("Cannot cast array pointer to f32.");
+            return false;
+        } else if (is_type(to, TYPE_F64)) {
+            error("Cannot cast array pointer to f64.");
+            return false;
+        } else if (is_type(to, TYPE_BOOL)) {
+            write_string("i32.const 0\n");
+            write_string("i32.ne\n");
+        } else if (is_slice(to)) {
+            write_string("i64.extends_i32_u\n");
+            write_i64_const((int64_t)get_array_len(from) << 32);
+            write_string("i64.or\n");
+        } else {
+            error("Unsupported type conversion.");
+            return false;
+        }
+    } else if (is_pointer(from) && is_pointer(to)) {
         // no conversion needed
     } else if (is_pointer(from)) {
-        if (is_type(to, TYPE_I32)) {
+        if (is_slice(to)) {
+            error("Cannot convert pointer to a slice.");
+            return false;
+        } else if (is_type(to, TYPE_I32)) {
             // no conversion needed
         } else if (is_type(to, TYPE_I64)) {
             write_string("i64.extend_i32_s\n");
@@ -1092,8 +1383,10 @@ static bool write_convert(type_e from, type_e to) {
             write_string("i32.extend16_s\n");
         } else if (is_type(to, TYPE_F32)) {
             error("Cannot convert pointer to f32.");
+            return false;
         } else if (is_type(to, TYPE_F64)) {
             error("Cannot convert pointer to f64.");
+            return false;
         } else if (is_type(to, TYPE_BOOL)) {
             write_string("i32.const 0\n");
             write_string("i32.ne\n");
@@ -1105,7 +1398,7 @@ static bool write_convert(type_e from, type_e to) {
         if (is_type(from, TYPE_I32) || is_type(from, TYPE_I8) ||
             is_type(from, TYPE_I16) || is_type(from, TYPE_BOOL)) {
             // no conversion needed
-        } else if (is_type(from, TYPE_I64)) {
+        } else if (is_type(from, TYPE_I64) || is_slice(from)) {
             write_string("i32.wrap_i64\n");
         } else if (is_type(from, TYPE_F32)) {
             error("Cannot convert f32 to pointer.");
@@ -1113,6 +1406,34 @@ static bool write_convert(type_e from, type_e to) {
         } else if (is_type(from, TYPE_F64)) {
             error("Cannot convert f64 to pointer.");
             return false;
+        } else {
+            error("Unsupported type conversion.");
+            return false;
+        }
+    } else if (is_slice(from) && is_slice(to)) {
+        // for now just allow
+    } else if (is_slice(to)) {
+        error("Cannot convert from non-slice type to slice type.");
+    } else if (is_slice(from)) {
+        if (is_type(to, TYPE_I32)) {
+            write_string("i32.wrap_i64\n");
+        } else if (is_type(to, TYPE_I16)) {
+            write_string("i32.wrap_i64\n");
+            write_string("i32.extend16_s\n");
+        } else if (is_type(to, TYPE_I8)) {
+            write_string("i32.wrap_i64\n");
+            write_string("i32.extend8_s\n");
+        } else if (is_type(to, TYPE_I64)) {
+            // nothing to do
+        } else if (is_type(to, TYPE_F32)) {
+            error("Cannot cast slice to f32.");
+            return false;
+        } else if (is_type(to, TYPE_F64)) {
+            error("Cannot cast slice to f64.");
+            return false;
+        } else if (is_type(to, TYPE_BOOL)) {
+            write_string("i64.const 0\n");
+            write_string("i64.ne\n");
         } else {
             error("Unsupported type conversion.");
             return false;
@@ -1284,7 +1605,8 @@ static void write_address_sym(sym_t *sym, int offset) {
 }
 
 static void write_load_sym(sym_t *sym, type_e type) {
-    bool is_materializable = !is_struct(type) && !is_type(type, TYPE_FUN);
+    bool is_materializable = !is_struct(type) && !is_type(type, TYPE_FUN) &&
+                             (!is_array(type) || is_const(type));
     if (!is_materializable) {
         return;
     }
@@ -1294,45 +1616,6 @@ static void write_load_sym(sym_t *sym, type_e type) {
     } else {
         iwrite_load(type);
     }
-}
-
-static void pop_vstack() {
-    if (compiler.stack_count == 0) {
-        error("Stack underflow.");
-        return;
-    }
-
-    compiler.stack_count--;
-}
-
-static stackv_t *top_vstack() {
-    if (compiler.stack_count == 0) {
-        error("Stack underflow.");
-        return NULL;
-    }
-
-    return &compiler.stack[compiler.stack_count - 1];
-}
-
-static stackv_t *push_vstack() {
-    if (compiler.stack_count >= 256) {
-        error("Stack overflow.");
-        return NULL;
-    }
-
-    return &compiler.stack[compiler.stack_count++];
-}
-
-static void dup_vstack() {
-    if (compiler.stack_count == 0) {
-        error("Stack underflow.");
-        return;
-    }
-
-    stackv_t *top_stackv = top_vstack();
-    stackv_t *dup_stackv = push_vstack();
-
-    *dup_stackv = *top_stackv;
 }
 
 // generate store for vstack value
@@ -1401,19 +1684,6 @@ static void load_vstack(stackv_t *stackv) {
     stackv->type &= ~VTYPE_LVALUE;
     stackv->type &= ~VTYPE_STORAGE;
     stackv->type |= VTYPE_STACK;
-}
-
-static bool is_int_type(type_e type) {
-    return type == TYPE_I8 || type == TYPE_I16 || type == TYPE_I32 ||
-           type == TYPE_I64;
-}
-
-static bool is_float_type(type_e type) {
-    return type == TYPE_F32 || type == TYPE_F64;
-}
-
-static bool is_numeric_type(type_e type) {
-    return is_int_type(type) || is_float_type(type) || is_pointer(type);
 }
 
 static const_u get_one_const_for_type(type_e type) {
@@ -1584,32 +1854,6 @@ static void boolean() {
     }
 }
 
-static bool convert_to_const(stackv_t *s) {
-    if (isv_stack(s->type) || isv_lvalue(s->type)) {
-        return false;
-    }
-
-    if (isv_const(s->type)) {
-        if (isv_field(s->type)) {
-            s->type = VTYPE_CONST;
-            s->as.c.i32 += s->offset;
-            s->offset = 0;
-        }
-
-        return true;
-    }
-
-    if (isv_sym(s->type) && iss_absolute(s->as.sym) && !iss_lazy(s->as.sym)) {
-        s->type = VTYPE_CONST;
-        s->as.c.i32 = s->as.sym->payload + s->offset;
-        s->offset = 0;
-
-        return true;
-    }
-
-    return false;
-}
-
 #define INT_TYPE_TO_FIELD(X)                                                   \
     X(TYPE_I8, i8)                                                             \
     X(TYPE_I16, i16)                                                           \
@@ -1778,7 +2022,10 @@ static void arithmethic(stackv_t *a, stackv_t *b, tokentype_e op_type) {
                 }
             }
 
-            int size = get_type_size(a->ctype & ~TYPE_POINTER_FLAG);
+            b->ctype = TYPE_I32;
+
+            int size = get_type_size(a->ctype &
+                                     ~(TYPE_POINTER_FLAG | TYPE_ARRAY_FLAG));
             if (size > 1) {
                 if (isv_const(b->type)) {
                     b->as.c.i32 *= size;
@@ -1875,6 +2122,7 @@ static void binary() {
     prec_e precedence = get_rule(op_type)->precedence;
 
     stackv_t *a = top_vstack();
+    a->ctype = lower_slice_type(a->ctype);
 
     stackv_t copy_a = *a;
     char *checkpoint = NULL;
@@ -1983,7 +2231,10 @@ static void group() {
             vtop->as.c = cast_const(vtop->as.c, vtop->ctype, type);
         } else {
             load_vstack(NULL);
-            write_convert(vtop->ctype, type);
+            if (!write_convert(vtop->ctype, type)) {
+                error("Couldn't explicitly convert types.");
+                return;
+            }
         }
 
         vtop->ctype = type;
@@ -1997,6 +2248,27 @@ static void dot() {
     stackv_t *vtop = top_vstack();
     if (!isv_lvalue(vtop->type)) {
         error("Cannot access fields of a non-lvalue.");
+        return;
+    }
+
+    if (is_array(vtop->ctype)) {
+        consume(TOKEN_IDENTIFIER, "Expected field name after '.'.");
+
+        if (!compare_tokens(parser.previous,
+                            (token_t){.start = "len", .length = 3})) {
+            error("Expected .len after array.");
+            return;
+        }
+
+        int len =
+            get_type_size(vtop->ctype) /
+            get_type_size(vtop->ctype & ~(TYPE_POINTER_FLAG | TYPE_ARRAY_FLAG));
+
+        vtop->type = VTYPE_CONST;
+        vtop->ctype = TYPE_I32;
+        vtop->offset = 0;
+        vtop->as.c.i32 = len;
+
         return;
     }
 
@@ -2246,6 +2518,8 @@ static void dereference() {
 
 static void assignment() {
     stackv_t *vtarget = top_vstack();
+    bool vtarget_sym = isv_sym(vtarget->type);
+
     if (!isv_lvalue(vtarget->type)) {
         error("Invalid assignment target.");
         return;
@@ -2469,36 +2743,42 @@ static char *convert_to_data(const char *buffer, int length, int *out_length) {
     }
 
     data[size] = '\0';
+    *out_length += 1;
+
     return data;
 }
 
 static void string() {
     stackv_t *vresult = push_vstack();
     vresult->type = VTYPE_CONST;
-    vresult->ctype = TYPE_I8 | TYPE_POINTER_FLAG;
+    vresult->ctype = TYPE_I8 | TYPE_POINTER_FLAG | TYPE_ARRAY_FLAG;
     vresult->offset = 0;
 
-    const_t *string_const = &compiler.consts[compiler.const_count++];
-    char *data =
-        convert_to_data(parser.previous.start + 1, parser.previous.length - 2,
-                        &string_const->size);
+    int size = 0;
+    char *data = convert_to_data(parser.previous.start + 1,
+                                 parser.previous.length - 2, &size);
 
     if (data == NULL) {
         error("Failed to convert string literal.");
         return;
     }
 
-    string_const->type = TYPE_I8 | TYPE_POINTER_FLAG;
-    string_const->ctype = CTYPE_STRING;
-    string_const->offset = compiler.data_offset;
-    string_const->as.string = data;
-
+    vresult->ctype |= (long long)(size & 0xFFFFFFFF) << 32;
     vresult->as.c.i32 = 16384 + compiler.data_offset;
-    compiler.data_offset += string_const->size + 1;
+
+    const_t *global = &compiler.consts[compiler.const_count++];
+    global->ctype = CTYPE_CONST;
+    global->type = vresult->ctype;
+    global->offset = compiler.data_offset;
+    global->as.c.ptr = (void *)data;
+
+    compiler.data_offset += size;
 }
 
 static void bracket() {
     stackv_t *vtop = top_vstack();
+    vtop->ctype = lower_slice_type(vtop->ctype);
+
     type_e element_type = vtop->ctype;
     if (!is_pointer(vtop->ctype)) {
         error("Cannot index a non-pointer type.");
@@ -2520,13 +2800,15 @@ static void bracket() {
     load_vstack(NULL);
     pop_vstack();
 
-    write_i32_const(get_type_size(element_type & ~TYPE_POINTER_FLAG));
+    write_i32_const(
+        get_type_size(element_type & ~(TYPE_POINTER_FLAG | TYPE_ARRAY_FLAG)));
     iwrite_mul(TYPE_I32);
     iwrite_add(TYPE_I32);
 
     stackv_t *vresult = push_vstack();
     vresult->type = VTYPE_STACK | VTYPE_LVALUE;
-    vresult->ctype = element_type & ~TYPE_POINTER_FLAG;
+    vresult->ctype = element_type & ~(TYPE_POINTER_FLAG | TYPE_ARRAY_FLAG |
+                                      TYPE_ARRAY_LEN_MASK);
     vresult->offset = 0;
 }
 
@@ -2599,7 +2881,7 @@ static void equality() {
     vresult->offset = 0;
 }
 
-static void and() {
+static void and () {
     load_vstack(NULL);
     pop_vstack();
 
@@ -2622,7 +2904,7 @@ static void and() {
     vresult->offset = 0;
 }
 
-static void or() {
+static void or () {
     load_vstack(NULL);
     pop_vstack();
 
@@ -3014,7 +3296,9 @@ static void named_var(type_e type, bool is_mem) {
     sym_t *sym = &compiler.syms[compiler.sym_count++];
     sym->name = name;
     sym->type = type;
-    sym->flags = (is_mem || is_struct(type)) ? SFLAG_MEM : SFLAG_NONE;
+    sym->flags = (is_mem || is_struct(type) || is_array(type) || is_slice(type))
+                     ? SFLAG_MEM
+                     : SFLAG_NONE;
     sym->depth = compiler.scope_depth;
 
     if (is_top) {
@@ -3026,9 +3310,6 @@ static void named_var(type_e type, bool is_mem) {
         global_const->type = type;
         global_const->ctype = CTYPE_UNINITIALIZED;
         global_const->offset = compiler.data_offset;
-        global_const->size = get_type_size(type);
-
-        compiler.data_offset += global_const->size;
 
         if (match(TOKEN_EQUAL)) {
             expression(PREC_ASSIGNMENT);
@@ -3042,24 +3323,41 @@ static void named_var(type_e type, bool is_mem) {
             }
 
             if (isv_sym(vtop->type) && iss_lazy(vtop->as.sym)) {
+                if (is_array(type)) {
+                    error("Cannot assign lazy value to array type.");
+                    return;
+                }
+
                 global_const->ctype = CTYPE_LAZY;
                 global_const->as.vlazy = *vtop;
-                return;
-            }
-
-            if (!convert_to_const(vtop)) {
-                error("Top variable initializers must be constant "
-                      "expressions.");
-                return;
-            }
-
-            global_const->ctype = CTYPE_CONST;
-            if (vtop->ctype != type) {
-                global_const->as.c = cast_const(vtop->as.c, vtop->ctype, type);
             } else {
-                global_const->as.c = vtop->as.c;
+                if (!convert_to_const(vtop)) {
+                    error("Top variable initializers must be constant "
+                          "expressions.");
+                    return;
+                }
+
+                if (is_array(vtop->ctype) && is_array(sym->type)) {
+                    if ((vtop->ctype & TYPE_BASE_MASK) ==
+                        (sym->type & TYPE_BASE_MASK)) {
+                        if (get_array_len(sym->type) == 0) {
+                            sym->type = vtop->ctype;
+                            global_const->type = vtop->ctype;
+                        }
+                    }
+                }
+
+                global_const->ctype = CTYPE_CONST;
+                if (vtop->ctype != sym->type) {
+                    global_const->as.c =
+                        cast_const(vtop->as.c, vtop->ctype, sym->type);
+                } else {
+                    global_const->as.c = vtop->as.c;
+                }
             }
         }
+
+        compiler.data_offset += get_type_size(global_const->type);
 
         return;
     } else if (iss_mem(sym)) {
@@ -3631,11 +3929,12 @@ static void module() {
         write_string(") \"");
 
         if (const_value->ctype == CTYPE_UNINITIALIZED) {
-            for (int j = 0; j < const_value->size; j++) {
+            int size = get_type_size(const_value->type);
+            for (int j = 0; j < size; j++) {
                 write_string("\\00");
             }
-        } else if (const_value->ctype == CTYPE_STRING) {
-            const char *str = const_value->as.string;
+        } else if (is_array(const_value->type)) {
+            const char *str = const_value->as.c.ptr;
 
             write_string(str);
             write_string("\\00");

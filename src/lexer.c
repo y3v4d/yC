@@ -209,6 +209,10 @@ static tokentype_e identifier_type() {
     case 'b':
         return check_keyword(1, 3, "ool", TOKEN_BOOL);
     case 's':
+        if (lexer.current - lexer.start == 3) {
+            return check_keyword(1, 2, "tr", TOKEN_STR);
+        }
+
         if (lexer.current - lexer.start > 1) {
             switch (lexer.start[1]) {
             case 't':
@@ -229,6 +233,12 @@ static tokentype_e identifier_type() {
         return check_keyword(1, 5, "eturn", TOKEN_RETURN);
     case 'm':
         return check_keyword(1, 2, "em", TOKEN_MEM);
+    case 'c':
+        if (lexer.current - lexer.start > 1) {
+            return check_keyword(1, 4, "onst", TOKEN_CONST);
+        }
+
+        return TOKEN_IDENTIFIER;
     default:
         return TOKEN_IDENTIFIER;
     }
