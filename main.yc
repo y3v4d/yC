@@ -6,20 +6,198 @@ import "core" {
 
 struct test_t {
     i32 a;
-    f32* b;
+    //i8[5] test;
 }
 
-i32* g = (i32*)5;
+/*i32[5 * 5] test;
+i8[] text2 = "Hi!";
+i32[5] text3;
+i8[32] text4;*/
+
+fun<(i8[] slice)> println {
+    i32 i = 0;
+    while(i != slice.len) {
+        putc(slice[i]);
+        i++;
+    }
+
+    putc('\n');
+}
+
+fun<(i8 p0)> convert_test {
+    puti(p0);
+}
+
+fun<(i8* ptr)> hmm {
+    puti(ptr);
+}
+
+fun<i8[], (i8* buf)> to_slice {
+    i8[] slice;
+    i32 len = 0;
+
+    while(buf[len] != 0) {
+        len++;
+    }
+
+    slice.ptr = buf;
+    slice.len = len;
+
+    return slice;
+}
+
+fun<test_t> create_test_t {
+    test_t ret;
+    ret.a = 5;
+
+    return ret;
+}
+
+i8[11] global_arr = "HeyHeyHey!";
+i8[] global_slice = "Hello World!";
 
 fun main {
-    mem f32 x = 5.0;
+    i8[6] text = "Hello";
+    i8[] slice_from_str = "String to slice";
+    i8[] text_slice = to_slice("Hello");
+
+    println(text_slice);
+
+    i8[] converted = global_arr;
+    i8[] slice = to_slice(global_arr);
+
+    i8[] next_slice = slice;
+
+    println(slice);
+    println(next_slice);
+    puti(converted);
+    putc('\n');
+    puti(global_arr);
+    putc('\n');
+
+    puti((i32)converted == (i32)global_arr);
+    putc('\n');
+    puti((i32)converted != (i32)global_arr);
+    putc('\n');
+    puti((i32)converted > (i32)global_arr || (i32)converted >= (i32)global_arr);
+    putc('\n');
+    puti((i32)converted < (i32)global_arr || (i32)converted <= (i32)global_arr);
+    putc('\n');
+
+    puti(converted - global_arr);
+    putc('\n');
+
+    test_t x;
+    test_t y = create_test_t();
+
+    x = y;
+
+
+    //test_t test;
+    /*test_t point;
+
+    puti(global_arr);
+    putc('\n');
+    hmm(global_arr);
+    putc('\n');
+
+    puti(global_arr.len);
+    putc('\n');
+
+    puti(global_slice.len);
+    putc('\n');
+
+    println(global_arr);
+    println(global_slice);
+
+    puti(point);
+    convert_test(point);
+    putc('\n');
+
+    i8[4] array = "Yo!";
+    i8[] slice = "Hi!";
+    i8[] another_slice = array;
+    i8* ptr = "Hello!";
+    i8* ptr2 = slice;
+
+    puti(&slice);
+    putc('\n');
+    puti((*&slice).len);
+    putc('\n');
+    puti(slice);
+    putc('\n');
+
+
+
+    puti(slice);
+    putc('\n');
+
+    println(slice);*/
+
+    /*i8[4] text = "Hi!";
+
+    i8[] slice = text;
+
+    puti(text);
+    putc('\n');
+    puti(text.len);
+    putc('\n');
+    puti(slice);
+    putc('\n');
+    puti(slice.len);
+
+    i8[] text5 = "Ao!";
+    i32[] text6 = text5;*/
+
+    //i32 a = 5;
+    //f32 b = a;
+
+    /*puti("Hi");
+    putc('\n');
+    putc(text5[0]);*/
+
+    /*i32[5 * 5] arr;
+    arr[0] = 100;
+    *(arr + 0) = 10;
+    arr[1] = 50;
+
+    i32* y = arr;
+
+    test = arr;
+
+    puti(arr.len);
+    putc('\n');
+    puti(sizeof(arr));
+    putc('\n');
+    puti(sizeof(test));
+    putc('\n');
+    puti(&arr);
+    putc('\n');
+    puti(&text);
+    putc('\n');
+    puti(&*(arr + 1));
+    putc('\n');
+
+    //puti(y);
+    putc('\n');
+    puti(arr[0]);
+    putc('\n');
+    puti(arr + 0);
+    putc('\n');
+    puti(&arr[1]);
+    putc('\n');
+    puti(*(arr + 1));
+    putc('\n');
+    puti(sizeof(arr));*/
+
+    /*mem f32 x = 5.0;
     mem i32 z = 10;
 
     mem test_t* str = (test_t*)0;
 
     str->b[0] -= (i32)(&((test_t*)(i32)20.9)->b + 5);
 
-    g += 32;
+    g += 32;*/
 
     //z += x; // z = z + 5;
     //puti(z);

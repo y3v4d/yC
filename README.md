@@ -14,7 +14,8 @@ A (bit bigger) list of features that yC currently supports:
 - **Pointers** - variables that store the memory address of another variable. To declare a pointer, use the `*` symbol before the variable name. To dereference a pointer, use the `*` symbol before the pointer variable name. To get the address of a variable, use the `&` symbol before the variable name. There is also support for `->` operator which is a shortcut for dereferncing a struct pointer and accessing it's field at the same time (ex. `obj->a` is the same as `(*obj).a`).
 - **Flow control** - if/else if/else statements, for and while loops, and (&&) opertion, or (||) operation, not (!) operation, comparison operators (==, !=, <, >, <=, >=)
 - **Structs** - user-defined types that can contain multiple fields and functions. Structs as function parameters currently are supported to be passed by a value (utilizing similar copy mechanism C uses), or by a pointer.
-- **Arrays** - C-like arrays, where every pointer is an array of elements of the same type, accessible through pointer arithmetic, ex. `*(p + 1)` or bracket notation `p[1]`. There are no bounds checks or fixed sized arrays (yet).
+- **Arrays** - Zig-like arrays, with compile known size inlined in the type, whose elements are accessible through pointer arithmetic, ex. `*(p + 1)` or bracket notation `p[1]`. All string literals are arrays. They can be implicitly or explicitly converted to a runtime slice or a pointer.
+- **Slices** - Zig-like slices, special kind of struct which holds a pointer and some size. Arrays can be converted to slices and passed around via function arguments. It's the only struct (*currently*) that can be materialized to a scalar (i64). Can be implicitly or explicitly converted to a pointer.
 - **Shadow stack** - stack implemented in WebAssembly linear memory, used for storing variables. By default, all function-local primitive type variables are always declared as wasm locals, meaning they can't be addressed. To be able to address a variable, a `mem` prefix can be used, which forces a variable to live on the shadow stack instead. This is done purely because of the single-pass nature of the compiler. Currently, the allocated memory for shadow stack is 4kb and is not configurable. In the future I plan to add support for specifying the size of the shadow stack on compilation time.
 - **Variable hoisting** - variables can be declared anywhere in the scope, but they will be always hoisted to the top of the running function. This is done due to necessity because WebAssembly local variables must be declared at the top of the function. Compiler should disallow using variables declared in an inner scope (like if statement) in an outer scope, but that's not fully implemented yet and trying to use such variable might result in undefined behavior.
 
@@ -69,6 +70,7 @@ Then open the `http://localhost:8080` in your browser and you should see the sna
 ```c
 import "core" {
     fun<(i32)> puti;
+    fun<(i8)> putc;
 }
 
 struct point_t {
@@ -81,9 +83,18 @@ struct point_t {
     }
 };
 
+fun<(i8[] slice)> print_slice {
+    for(i32 i = 0; i < slice.len; i++) {
+        putc(slice[i]);
+    }
+}
+
 fun main {
     bool is_valid = true;
     point_t p;
+
+    i8[] text_slice = "Hello World!";
+    print_slice(text_slice);
     
     p.y = 20;
 

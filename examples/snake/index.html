@@ -70,11 +70,67 @@
         const fpsText = document.getElementById("fpsText");
         const ctx = canvas.getContext("2d");
 
+        const audioContext = new AudioContext();
+        const audioMap = [];
+
         const keyState = new Array(256).fill(false);
 
         async function main() {
             const wasm = await fetch("snake.wasm");
             const buffer = await wasm.arrayBuffer();
+
+            const read_string = (offset) => {
+                let length = 0;
+                const bytes = new Uint8Array(instance.exports.memory.buffer, offset);
+                for (; ;) {
+                    if (bytes[length] === 0) {
+                        break;
+                    }
+
+                    length++;
+                }
+
+                const bytesToDecode = bytes.slice(0, length);
+                return new TextDecoder("utf-8").decode(bytesToDecode);
+            }
+
+            const load_image = async (path, w, h) => {
+                return new Promise((resolve, reject) => {
+                    const img = new Image(w, h);
+
+                    img.onload = () => {
+                        const canvas = document.createElement('canvas');
+                        canvas.width = w;
+                        canvas.height = h;
+                        canvas.style.imageRendering = 'pixelated';
+
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0);
+
+                        var pixels = ctx.getImageData(0, 0, w, h);
+                        resolve(new Uint8Array(pixels.data));
+                    }
+
+                    img.onerror = (error) => {
+                        reject(error);
+                    }
+
+                    img.src = path;
+                });
+            }
+
+            const load_file_bytes = async (path) => {
+                const res =  await fetch(path, {
+                    method: 'GET'
+                });
+
+                if(!res.ok) {
+                    throw new Error("Somewone went wrong when loading a file...");
+                }
+
+                const buffer = await res.arrayBuffer();
+                return new Uint8Array(buffer);
+            }
 
             const { instance } = await WebAssembly.instantiate(buffer, {
                 core: {
@@ -113,6 +169,31 @@
                         }
 
                         return keyState[code];
+                    },
+                    load_img: new WebAssembly.Suspending(async (dest, img_w, img_h, img_name_ptr) => {
+                        const imgName = read_string(img_name_ptr);
+                        const pixels = await load_image(imgName, img_w, img_h);
+
+                        const destBuffer = new Uint8Array(instance.exports.memory.buffer, dest);
+                        destBuffer.set(pixels);
+                    }),
+                    load_audio: new WebAssembly.Suspending(async (url_ptr) => {
+                        const urlName = read_string(url_ptr);
+                        const res = await fetch(urlName);
+
+                        const id = audioMap.length;
+                        const buffer = await audioContext.decodeAudioData(await res.arrayBuffer());
+                        audioMap.push(buffer);
+
+                        return id;
+                    }),
+                    play_audio: (sound_id) => {
+                        const buffer = audioMap[sound_id];
+
+                        const source = audioContext.createBufferSource();
+                        source.buffer = buffer;
+                        source.connect(audioContext.destination);
+                        source.start();
                     }
                 }
             });
@@ -146,7 +227,7 @@
                 requestAnimationFrame(loop);
             };
 
-            instance.exports.main();
+            await WebAssembly.promising(instance.exports.main)();
 
             const framebuffer = instance.exports.get_framebuffer();
             const imageData = new ImageData(new Uint8ClampedArray(instance.exports.memory.buffer, framebuffer, width * height * 4), width, height);
@@ -155,6 +236,10 @@
         }
 
         document.addEventListener("keydown", (event) => {
+            if(audioContext.state == "suspended") {
+                audioContext.resume();
+            }
+
             keyState[event.keyCode] = true;
         });
 
